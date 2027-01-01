@@ -1,6 +1,19 @@
+<div align="center">
+
+<img src="mascot.jpg" width="220" alt="DialForge mascot: a winking speech bubble">
+
 # DialForge
 
-A Windows chat app for local [Ollama](https://ollama.com) models, written in Blood.
+**A Windows chat app for local [Ollama](https://ollama.com) models, with a thinking switch.**
+
+[![Version](https://img.shields.io/github/v/tag/shadmanshaikh/dialforge?label=version&color=ff9a85)](https://github.com/shadmanshaikh/dialforge/tags)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
+![Works with Ollama](https://img.shields.io/badge/works%20with-Ollama-black)
+![Written in Blood](https://img.shields.io/badge/written%20in-Blood-b0402a)
+
+[Thinking control](#main-advantage-you-control-thinking) · [Features](#what-else-it-solves) · [Getting started](#getting-started) · [Shortcuts](#keyboard-shortcuts) · [Building](#building)
+
+</div>
 
 Ollama downloads and runs the models. DialForge is the window you talk to them through, so you need both.
 
