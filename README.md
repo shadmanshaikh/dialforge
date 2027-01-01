@@ -4,60 +4,88 @@
 
 # DialForge
 
-**A Windows chat app for local [Ollama](https://ollama.com) models, with a thinking switch.**
+**Chat with local [Ollama](https://ollama.com) models on Windows, and choose when they think.**
 
 [![Version](https://img.shields.io/github/v/tag/shadmanshaikh/dialforge?label=version&color=ff9a85)](https://github.com/shadmanshaikh/dialforge/tags)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
 ![Works with Ollama](https://img.shields.io/badge/works%20with-Ollama-black)
-![Written in Blood](https://img.shields.io/badge/written%20in-Blood-b0402a)
+[![Written in Blood](https://img.shields.io/badge/written%20in-Blood-b0402a)](https://github.com/anomalyco/blood)
 
-[Thinking control](#main-advantage-you-control-thinking) · [Features](#what-else-it-solves) · [Getting started](#getting-started) · [Shortcuts](#keyboard-shortcuts) · [Building](#building)
+[Features](#features) · [Why DialForge](#why-dialforge) · [Getting started](#getting-started) · [Shortcuts](#keyboard-shortcuts) · [Privacy](#privacy) · [Development](#development)
 
 </div>
 
-Ollama downloads and runs the models. DialForge is the window you talk to them through, so you need both.
+DialForge is a native Windows chat window for models running in Ollama. Ollama downloads and runs the models. DialForge gives you saved chats, side-by-side model comparison, and a switch that decides whether a model thinks before it answers.
 
-## Main advantage: you control thinking
+> [!NOTE]
+> DialForge is an early version (0.1.0), and its interface is still changing.
 
-Some models reason before they answer. That can help with hard questions, but it makes simple ones slower. DialForge puts a switch next to the message box for every model that can think:
+## Features
 
-- **Auto** leaves it to the model's default.
-- **On** asks the model to think first.
-- **Off** asks for a direct answer.
+- **Thinking switch:** set thinking to Auto, On or Off for any model that supports it.
+- **Model comparison:** ask once and read two models' answers side by side.
+- **Organized chats:** search, rename, pin and sort chats into folders.
+- **Edit and regenerate:** reword an earlier message, or ask for a new answer.
+- **Model settings:** change temperature, context length, seed and more in a side panel.
+- **Prompt presets:** save system prompts and reuse them.
+- **Attachments:** send text files, and images to models that can see them.
+- **Context estimate:** see roughly how much of the context a chat uses.
+- **Model downloads:** get new models without opening a terminal.
+- **Markdown export:** save or copy a whole chat.
+- **Light and dark themes**
 
-Ollama's own desktop app has no such switch for most thinking models. In version 0.40.26, only DeepSeek-V3.1 gets an on/off button and only gpt-oss gets a choice of thinking level. For other models, such as Qwen3, you need the terminal or the API.
+## Why DialForge
+
+### Control over thinking
+
+Some models reason before they answer. That can help with hard questions, but it slows down simple ones. The switch sits next to the message box:
+
+| Setting | What it does |
+| --- | --- |
+| **Auto** | Uses the model's default |
+| **On** | Asks the model to think first |
+| **Off** | Asks for a direct answer |
+
+Ollama's desktop app offers this for only a few models. In version 0.40.26, DeepSeek-V3.1 has an on/off button and gpt-oss has a choice of thinking level. For other models, such as Qwen3, you need the terminal or the API.
 
 Some models do not fully follow the setting. gpt-oss, for example, has thinking levels rather than a true off.
 
-## What else it solves
+### Compared with Ollama in the terminal
 
-Ollama works well as a model runner, but using it from the terminal leaves some everyday problems. DialForge handles these:
+| Task | Ollama in the terminal | DialForge |
+| --- | --- | --- |
+| Compare two models | Ask each one separately | Ask once, read side by side |
+| Change model settings | `/set parameter` or a Modelfile | Fields in a panel |
+| Reword an earlier message | Ask again further down | Edit and resend |
+| Share a chat | Copy it from the terminal | Export as Markdown |
 
-| With Ollama in the terminal | With DialForge |
-| --- | --- |
-| Past conversations are hard to get back to. | Every chat is saved. You can search, rename and pin chats, or sort them into folders. |
-| Comparing two models means asking each one separately. | Ask once and see both answers side by side. The models answer one after the other. |
-| Changing settings means typing `/set parameter` commands or writing a Modelfile. | Temperature, context length, seed and the rest are fields in a panel. System prompts can be saved as presets. |
-| Rewording an earlier question means asking again further down. | Edit the message and resend, or regenerate the last answer. |
-| It is easy to run out of context without noticing. | An estimate shows how much of the context is used. |
-| Sharing a conversation means copying it out of the terminal. | Export the chat as Markdown. |
+### When Ollama's own app is enough
 
-Ollama also has its own desktop app, with chat, file attachments and a context length setting. It may be all you need for simple chats, and it reads PDFs, which DialForge does not.
-
-DialForge does not make models faster or smarter: the answers come from Ollama either way.
+Ollama's desktop app also has chat, file attachments and a context length setting. It reads PDFs, which DialForge does not. Answers come from the same models either way, so DialForge does not make them faster or smarter.
 
 ## Getting started
 
-1. Install [Ollama](https://ollama.com/download) and start it.
-2. Build DialForge (see below) and open `DialForge.exe`.
-3. Download a model from the model menu. `llama3.2:3b` is a small one to start with.
+**You need:** Windows 10 or 11, [Ollama](https://ollama.com/download), and the [Blood](https://github.com/anomalyco/blood) compiler. There is no ready-made download yet.
 
-DialForge connects to `http://127.0.0.1:11434`. You can change the address under **Model settings**. Only `http://` addresses work.
+1. Install and start Ollama.
+2. Build DialForge:
 
-## Attachments
+   ```sh
+   git clone https://github.com/shadmanshaikh/dialforge.git
+   cd dialforge
+   blood build --release -o DialForge.exe
+   ```
 
-- Text files up to 256 KB
-- PNG and JPEG images up to 20 MB, for models that can see images
+3. Open `DialForge.exe` and download a model from the model menu. `llama3.2:3b` is a small one to start with.
+
+DialForge connects to `http://127.0.0.1:11434`. To use another address, open **Model settings**. Only `http://` addresses work.
+
+### Attachment limits
+
+| Type | Limit |
+| --- | --- |
+| Plain text files | 256 KB |
+| PNG and JPEG images | 20 MB |
 
 ## Keyboard shortcuts
 
@@ -71,15 +99,30 @@ DialForge connects to `http://127.0.0.1:11434`. You can change the address under
 | Ctrl+/ | Show shortcuts |
 | Esc | Close a menu or dialog |
 
-## Your data
+## Privacy
 
-Chats and settings are plain JSON files in `%APPDATA%\DialForge`. Messages go only to the Ollama server you set, which is your own computer by default. If you enter another server's address, your chats are sent there over unencrypted HTTP.
+Chats and settings are plain JSON files in `%APPDATA%\DialForge`. Messages go only to the Ollama server you set, which is your own computer by default. If you pick one of Ollama's cloud models, Ollama passes them on to its own servers.
 
-## Building
+> [!WARNING]
+> If you enter another computer's address, your chats are sent to it over unencrypted HTTP.
 
-You need the Blood compiler. Version 0.0.30 is the one used here.
+## Development
+
+Run the tests with:
 
 ```sh
 blood test
-blood build --release -o DialForge.exe
 ```
+
+DialForge is built and tested with Blood 0.0.30.
+
+| File | What it holds |
+| --- | --- |
+| `main.blood` | Window, chat view, settings and app state |
+| `sidebar.blood` | Chat list |
+| `dialogs.blood` | Export, shortcuts, download and setup dialogs |
+| `ollama.blood` | Ollama API: models, replies and downloads |
+| `store.blood` | Saved chats and settings |
+| `files.blood` | Attachments |
+| `markdown.blood` | Formatting of replies |
+| `dialforge_tests.blood` | Tests |
