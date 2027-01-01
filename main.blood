@@ -1,0 +1,1664 @@
+/// DialForge: a dark chat window for local Ollama models.
+namespace dialforge
+
+/// Every color in the window.
+@derive(Copy)
+struct Palette {
+    bg: u32 = 0x151416
+    panel: u32 = 0x1b1a1c
+    raised: u32 = 0x201e21
+    line: u32 = 0x3a363b
+    soft: u32 = 0x2c292d
+    text: u32 = 0xf1edef
+    muted: u32 = 0xaaa4a8
+    accent: u32 = 0xff9a85
+    on_accent: u32 = 0x2a100a
+    danger: u32 = 0xfb9890
+    danger_bg: u32 = 0x40231f
+    /// Outline of anything you can type in.
+    edge: u32 = 0x756d76
+    good: u32 = 0x4caf7a
+}
+
+fn Palette.of(light: bool) -> Palette {
+    if !light { return Palette {} }
+    Palette {
+        bg: 0xffffff, panel: 0xf6f4f5, raised: 0xf8f6f7, line: 0xdcd7db, soft: 0xebe8ea, text: 0x1d1a1e, muted: 0x655e65
+        accent: 0xb0402a, on_accent: 0xffffff, danger: 0x8c2716, danger_bg: 0xfde8e4, edge: 0x8f878f, good: 0x2e7d52
+    }
+}
+
+/// Narrower windows show the chat list and settings over the chat instead of beside it.
+const NARROW: f32 = 1000.0
+const SIDEBAR: f32 = 248.0
+/// Height of a saved chat in the list.
+const ROW: f32 = 32.0
+const SETTINGS: f32 = 320.0
+/// The widest the chat and the message box get.
+const COLUMN: f32 = 720.0
+/// Between the attach button and the model button.
+const ATTACH_GAP: f32 = 8.0
+/// Inside the message box, around its text and buttons.
+const BOX_PAD: f32 = 8.0
+
+/// Windows' own icon font, on every Windows 10 and 11 install. Glyph codes are its private-use characters.
+const ICON_FONT: str = "Segoe MDL2 Assets"
+const ICON_FACE: u8 = ui.FACE_USER
+/// The built-in faces have no italic, so one is loaded from Windows' own font folder.
+const ITALIC_FACE: u8 = ICON_FACE + 1
+const ICON_DOWN: str = "\u{E70D}"
+const ICON_NEW: str = "\u{E710}"
+const ICON_CLOSE: str = "\u{E711}"
+const ICON_UP: str = "\u{E70E}"
+const ICON_DONE: str = "\u{E73E}"
+const ICON_RIGHT: str = "\u{E76C}"
+const ICON_COPY: str = "\u{E8C8}"
+const ICON_DELETE: str = "\u{E74D}"
+const ICON_ATTACH: str = "\u{E723}"
+const ICON_CHATS: str = "\u{E700}"
+const ICON_SETTINGS: str = "\u{E9E9}"
+const ICON_SEARCH: str = "\u{E721}"
+const ICON_PIN: str = "\u{E718}"
+const ICON_PINNED: str = "\u{E840}"
+const ICON_MORE: str = "\u{E712}"
+const ICON_FOLDER: str = "\u{F12B}"
+const ICON_EDIT: str = "\u{E70F}"
+const ICON_AGAIN: str = "\u{E72C}"
+const ICON_SEND: str = "\u{E74A}"
+const ICON_COMPARE: str = "\u{E89A}"
+const ICON_EXPORT: str = "\u{E896}"
+const ICON_KEYS: str = "\u{E765}"
+const ICON_SUN: str = "\u{E706}"
+const ICON_MOON: str = "\u{E708}"
+const ICON_HIDE: str = "\u{E89F}"
+const ICON_SHOW: str = "\u{E8A0}"
+const ICON_DOT: str = "\u{E91F}"
+
+pub const VERSION: str = "0.1.0"
+
+const OPTION_LABELS: [str; 8] = [
+    "Temperature", "Top P", "Top K", "Min P", "Repeat penalty", "Seed", "Context length", "Max tokens",
+]
+
+pub enum Msg {
+    Draft(ui.EditorChange)
+    System(ui.EditorChange)
+    Option(u64, str)
+    Extra(str)
+    SetThink(Think)
+    ToggleModels
+    Pick(u64)
+    Refresh
+    ToggleSettings
+    ResetSettings
+    ToggleThought(u64)
+    NewChat
+    ToggleChats
+    OpenChat(u64)
+    DeleteChat(u64)
+    /// Puts the last deleted chat back.
+    Undo
+    /// Too late to undo deleting this chat.
+    Forget(u64)
+    Query(str)
+    Pin(u64)
+    RowMenu(u64)
+    StartRename(u64)
+    RenameText(str)
+    SaveRename
+    Move(u64, str)
+    FolderText(str)
+    AddFolder(u64)
+    FolderMenu(str)
+    SaveFolder
+    DropFolder
+    /// Hides or shows the chat list beside the chat.
+    ToggleSidebar
+    /// Goes to the chat search. Says whether the window is narrow.
+    FindChat(bool)
+    Focus(ui.Id)
+    ToggleCompare
+    PickOther(u64)
+    ToggleTheme
+    Open(Dialog)
+    /// Escape: closes whatever is open.
+    Close
+    SaveExport
+    CopyExport
+    Report(ui.EditorChange)
+    CopyReport
+    Edit(u64)
+    EditText(ui.EditorChange)
+    SaveEdit
+    Regenerate
+    /// A code block, by reply and position.
+    CopyCode(u64, u64)
+    PullName(str)
+    Pull
+    CancelPull
+    Server(str)
+    UsePreset(u64)
+    PresetName(str)
+    SavePreset
+    GetOllama
+    Attach
+    Detach(u64)
+    Send
+    Stop
+    Copy(u64)
+    CopyShown
+    Poll
+}
+
+@derive(Copy, Eq)
+pub enum Dialog { Export, Keys, Report, Download, Setup }
+
+/// A deleted chat that can still be put back.
+pub struct Gone {
+    pub chat: Chat
+    pub at: u64
+    pub open: bool
+}
+
+pub struct State {
+    pub models: Vec<Model> = []
+    pub model: Option<u64> = .None
+    /// The saved model's name, picked once the model list arrives.
+    pub wanted: str = ""
+    pub picking: bool = false
+    pub turns: Vec<Turn> = []
+    pub draft: ui.SharedDocument
+    pub draft_pane: ui.authority.Owner
+    pub mascot: ui.ImageId = ui.ImageId.none()
+    pub mascot_light: ui.ImageId = ui.ImageId.none()
+    /// Files to go with the next message.
+    pub files: Vec<File> = []
+    /// Work for the main loop: open the file picker.
+    pub attach: bool = false
+    pub system: ui.SharedDocument
+    pub system_pane: ui.authority.Owner
+    pub think: Think = .Auto
+    pub options: Vec<str> = Vec.filled(8, "")
+    pub extra: str = ""
+    pub settings: bool = false
+    /// A job is running and its final event has not arrived.
+    pub busy: bool = false
+    pub chatting: bool = false
+    /// Drop the running reply: the chat it belongs to was cleared.
+    pub discard: bool = false
+    pub notice: str = ""
+    /// The last try to list models found none, so the notice offers a refresh.
+    pub relist: bool = false
+    /// The reply whose thinking is open.
+    pub thought: Option<u64> = .None
+    /// Text for the main loop to put on the clipboard: only it has the window handle.
+    pub copy: Option<str> = .None
+    /// The reply whose button reads "Copied".
+    pub copied: Option<u64> = .None
+    /// Saved chats, oldest first.
+    pub chats: Vec<Chat> = []
+    /// The saved chat that `turns` belongs to.
+    pub chat: Option<u64> = .None
+    pub next_id: u64
+    /// Chats the main loop has yet to write, or remove if they are gone from `chats`.
+    pub unsaved: Vec<u64> = []
+    /// The chat list is open over a narrow window.
+    pub browsing: bool = false
+    /// Work for the main loop: move to the newest text, unless the reader has scrolled up.
+    pub follow: bool = false
+    /// Like `follow`, but wherever the reader is.
+    pub jump: bool = false
+    pub gone: Option<Gone> = .None
+    pub query: str = ""
+    /// Chats that match `query`.
+    pub found: Vec<u64> = []
+    pub folders: Vec<str> = []
+    /// The chat whose menu is open.
+    pub menu: Option<u64> = .None
+    pub renaming: Option<u64> = .None
+    /// The folder whose menu is open, or empty.
+    pub folder_menu: str = ""
+    /// What is typed in the one open name field: a chat's, a folder's or a new folder's.
+    pub name: str = ""
+    pub collapsed: bool = false
+    pub light: bool = false
+    pub dialog: Option<Dialog> = .None
+    pub server: str = SERVER
+    /// The last try to reach Ollama failed.
+    pub offline: bool = false
+    pub compare: bool = false
+    /// The second model's name, when one was picked.
+    pub rival: str = ""
+    /// The reply being written.
+    pub target: u64 = 0
+    /// The second model's job, sent when the first reply ends.
+    pub queue: Option<Job> = .None
+    pub due: bool = false
+    /// The question being edited.
+    pub editing: Option<u64> = .None
+    pub edit: ui.SharedDocument
+    pub edit_pane: ui.authority.Owner
+    pub report: ui.SharedDocument
+    pub report_pane: ui.authority.Owner
+    /// The code block whose button reads "Copied".
+    pub copied_code: Option<(u64, u64)> = .None
+    /// A dialog's copy button reads "Copied".
+    pub copied_all: bool = false
+    pub presets: Vec<Preset> = []
+    pub preset_name: str = ""
+    pub pull_name: str = ""
+    pub pulling: bool = false
+    pub pull_status: str = ""
+    pub pull_done: u64 = 0
+    pub pull_total: u64 = 0
+    /// The model list is out of date.
+    pub reload: bool = false
+    /// A `Poll` is on its way.
+    pub polling: bool = false
+    /// Work for the main loop: start or cancel a download, save the chat as a file, open a link, write the settings.
+    pub pull: Option<(str, str)> = .None
+    pub cancel_pull: bool = false
+    pub export: bool = false
+    pub link: str = ""
+    pub dirty: bool = false
+}
+
+pub fn State.new(move saved: Loaded, next_id: u64) -> Option<State> {
+    let Loaded { settings: old, chats, notice, .. } = move saved
+    let (draft, draft_pane) = new_editor("draft-doc", "draft", "")?
+    let (system, system_pane) = new_editor("system-doc", "system", old.system)?
+    let (edit, edit_pane) = new_editor("edit-doc", "edit", "")?
+    let (report, report_pane) = new_editor("report-doc", "report", "")?
+    .Some(State {
+        draft: move draft, draft_pane, system: move system, system_pane, next_id, chats, notice
+        edit: move edit, edit_pane, report: move report, report_pane
+        wanted: old.model, think: old.think, options: old.options, extra: old.extra, settings: old.panel
+        light: old.light, collapsed: old.collapsed, server: old.server, folders: old.folders, presets: old.presets
+    })
+}
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+fn words(c: u32, size: f32, face: u8) -> ui.Style {
+    ui.Style { color: .Some(rgb(c)), font: ui.Font.sized(size, face) }
+}
+
+/// Fill, hover and press colors for anything clickable.
+fn press_style(p: Palette, bg: u32, radius: f32, pad: f32) -> ui.Style {
+    ui.Style {
+        bg: .Some(rgb(bg)), radius, pad: ui.Insets.xy(pad, 0.0)
+        hover_bg: .Some(ui.Color.over_srgb(rgb(bg), rgb(p.text), 0.10))
+        pressed_bg: .Some(ui.Color.over_srgb(rgb(bg), rgb(p.text), 0.18))
+    }
+}
+
+fn push_button(p: Palette, mut v: ui.View<Msg>, key: str, icon: str, label: str, bg: u32, fg: u32, move msg: Msg) {
+    let st = v.style(press_style(p, bg, 9.0, 12.0))
+    let glyph = v.style(words(fg, 12.0, ICON_FACE))
+    let text = v.style(words(fg, 13.0, ui.FACE_MEDIUM))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, gap: 8.0, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        if !icon.is_empty() {
+            v.text("icon", icon, glyph)
+            v.decorative()
+        }
+        v.text("label", label, text)
+    }
+}
+
+fn icon_button(p: Palette, mut v: ui.View<Msg>, key: str, icon: str, label: str, side: f32, bg: u32, fg: u32, move msg: Msg) {
+    let st = v.style(press_style(p, bg, 9.0, 0.0))
+    let glyph = v.style(words(fg, side * 0.4, ICON_FACE))
+    v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        v.text("icon", icon, glyph)
+        v.decorative()
+    }
+}
+
+fn big_button(p: Palette, mut v: ui.View<Msg>, key: str, label: str, bg: u32, fg: u32, move msg: Msg) {
+    let st = v.style(press_style(p, bg, 9.0, 0.0))
+    let text = v.style(words(fg, 14.0, ui.FACE_SEMIBOLD))
+    v.row(key, ui.Box { w: .Fixed(72.0), h: .Fixed(36.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        v.text("label", label, text)
+    }
+}
+
+/// `text` cut to one line of `width`, with an ellipsis when it does not fit.
+fn one_line(text: str, size: f32, face: u8, width: f32, mut v: ui.View<Msg>) -> str {
+    let font = ui.Font.sized(size, face)
+    if v.measure_text(text, font) <= width { return text.clone() }
+    let lines = wrap_pieces([Piece { text: text.clone(), ink: .Plain }], width - size) { c, _ink => v.measure_bytes(c, font) }
+    if lines.is_empty() || lines[0].is_empty() { return "\u{2026}" }
+    "${lines[0][0].text.trim_end()}\u{2026}"
+}
+
+fn input_style(p: Palette, mut v: ui.View<Msg>, key: str, empty: bool, edge: u32) -> ui.StyleId {
+    let id = v.scope_id().child(key)
+    v.style(ui.Style {
+        bg: .Some(rgb(p.bg)), color: .Some(rgb(if empty { p.muted } else { p.text })), border: .Some(rgb(edge)), border_w: 1.0
+        pressed_border: .Some(rgb(p.accent)), radius: 8.0, pad: ui.Insets.xy(10.0, 7.0)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: id
+    })
+}
+
+/// A one-line field that sends `enter` on Enter.
+fn name_field(p: Palette, mut v: ui.View<Msg>, key: str, label: str, value: str, enter: Msg, typed: (move str) -> Msg) {
+    let st = input_style(p, mut v, key, value.is_empty(), p.edge)
+    v.field(key, label, value, ui.FieldSpec { style: st }) { move t => typed(move t) }
+    v.describe_label(label)
+    v.on_key(.Enter, ui.Mods {}, enter.clone())
+}
+
+/// Small buttons that wrap onto new lines. `on` marks the chosen one.
+fn draw_chips(p: Palette, mut v: ui.View<Msg>, key: str, labels: [str], on: Option<u64>, width: f32, pick: u64 -> Msg) {
+    let font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    let fits: Vec<str> = []
+    let rows: Vec<Vec<u64>> = [[]]
+    let used: f32 = 0.0
+    for i in 0..labels.len() {
+        fits.push(one_line(labels[i], 13.0, ui.FACE_MEDIUM, std.f32.min(width, 260.0) - 24.0, mut v))
+        let w = v.measure_text(fits[i], font) + 24.0
+        if used > 0.0 && used + w > width { rows.push([]); used = 0.0 }
+        let last = rows.len() - 1
+        rows[last].push(i)
+        used += w + 6.0
+    }
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        for r in 0..rows.len() {
+            v.row_ix(r, ui.Box { gap: 6.0 }) { mut v =>
+                for i in rows[r] {
+                    let st = v.style(press_style(p, if on == .Some(i) { p.line } else { p.soft }, 8.0, 12.0))
+                    let text = v.style(ui.Style { color: .Some(rgb(p.text)), font })
+                    v.row("c$i", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: st }) { mut v =>
+                        v.on_click(pick(i))
+                        v.describe_click_label(labels[i])
+                        v.describe_radio(on == .Some(i))
+                        v.text("label", fits[i], text)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where things go for the window's current width.
+@derive(Copy)
+struct Room {
+    narrow: bool
+    /// Width the chat list takes beside the chat.
+    side: f32
+    /// Width of the chat area.
+    main: f32
+    /// Least space beside the chat column.
+    edge: f32
+    /// Width of the chat column, which the message box shares.
+    column: f32
+    /// From the chat area's left side to the column.
+    left: f32
+    /// Space under the message box and its line. On a new chat it holds them near the middle of the window.
+    under: f32
+}
+
+fn Room.measure(s: State, mut v: ui.View<Msg>) -> Room {
+    let narrow = v.width() < NARROW
+    let edge: f32 = if narrow { 16.0 } else { 32.0 }
+    let side: f32 = if narrow || s.collapsed { 0.0 } else { SIDEBAR }
+    let main = v.width() - side - if s.settings && !narrow { SETTINGS } else { 0.0 }
+    let column = std.f32.min(COLUMN, main - edge * 2.0)
+    let under = if s.turns.is_empty() { std.f32.max(20.0, v.height() * 0.36 - 20.0) } else { 12.0 }
+    Room { narrow, side, main, edge, column, left: (main - column) / 2.0, under }
+}
+
+fn draw_header(p: Palette, s: State, room: Room, mut v: ui.View<Msg>) {
+    let opener = room.narrow || s.collapsed
+    let left = if opener { 10.0 } else { room.left }
+    let bar = v.style(ui.Style { pad: ui.Insets { left, top: 8.0, right: 12.0, bottom: 8.0 } })
+    v.row("header", ui.Box { h: .Fixed(56.0), align: .Center, gap: 4.0, style: bar }) { mut v =>
+        let start = left
+        if opener {
+            if room.narrow { icon_button(p, mut v, "chats", ICON_CHATS, "Chats", 36.0, p.bg, p.text, .ToggleChats) } else { icon_button(p, mut v, "chats", ICON_SHOW, "Show chats", 36.0, p.bg, p.text, .ToggleSidebar) }
+            // On to the chat column, where the title lines up with the text.
+            let gap = std.f32.max(room.left - 54.0, 4.0)
+            v.rect("gap", ui.Box { w: .Fixed(gap), h: .Fixed(1.0) })
+            start = 54.0 + gap
+        }
+        // A new chat has its own heading.
+        if !s.turns.is_empty() && s.chat is .Some(id) && s.find(id) is .Some(i) {
+            let st = v.style(words(p.muted, 14.0, ui.FACE_MEDIUM))
+            let fits = one_line(s.chats[i].title(), 14.0, ui.FACE_MEDIUM, std.f32.min(room.column, room.main - start - 220.0), mut v)
+            v.text("title", fits, st)
+            v.describe_heading()
+        }
+        v.space()
+        icon_button(p, mut v, "compare", ICON_COMPARE, "Compare two models", 36.0, if s.compare { p.line } else { p.bg }, p.text, .ToggleCompare)
+        v.describe_switch(s.compare)
+        if !s.turns.is_empty() { icon_button(p, mut v, "export", ICON_EXPORT, "Export chat", 36.0, p.bg, p.text, .Open(.Export)) }
+        icon_button(p, mut v, "keys", ICON_KEYS, "Keyboard shortcuts", 36.0, p.bg, p.text, .Open(.Keys))
+        icon_button(p, mut v, "theme", if s.light { ICON_MOON } else { ICON_SUN }, if s.light { "Switch to dark theme" } else { "Switch to light theme" }, 36.0, p.bg, p.text, .ToggleTheme)
+        icon_button(p, mut v, "gear", ICON_SETTINGS, "Model settings", 36.0, if s.settings { p.soft } else { p.bg }, p.text, .ToggleSettings)
+    }
+}
+
+/// Names the header button under the pointer, since the buttons are only icons.
+fn draw_tip(p: Palette, s: State, room: Room, mut v: ui.View<Msg>) {
+    let bar = ui.key("app").child("root").child("main").child("header")
+    let tip = ""
+    if v.is_hovered(bar.child("compare")) { tip = "Compare two models" }
+    if v.is_hovered(bar.child("export")) { tip = "Export chat" }
+    if v.is_hovered(bar.child("keys")) { tip = "Keyboard shortcuts" }
+    if v.is_hovered(bar.child("theme")) { tip = if s.light { "Light theme off" } else { "Light theme on" } }
+    if v.is_hovered(bar.child("gear")) { tip = "Model settings" }
+    if tip.is_empty() { return }
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { top: 52.0, right: v.width() - room.side - room.main + 12.0 } })
+    let card = v.style(ui.Style { bg: .Some(rgb(p.soft)), border: .Some(rgb(p.line)), border_w: 1.0, radius: 7.0, pad: ui.Insets.xy(9.0, 5.0) })
+    let st = v.style(words(p.text, 12.0, ui.FACE_REGULAR))
+    v.row("tip", ui.Box { justify: .End, style: place }) { mut v =>
+        v.row("card", ui.Box { w: .Hug, style: card }) { mut v =>
+            v.text("text", tip, st)
+            v.decorative()
+        }
+    }
+}
+
+
+/// The model list, opening upward from its button. A click beside it or Escape closes it.
+fn draw_models(p: Palette, s: State, room: Room, mut v: ui.View<Msg>) {
+    let left = room.left + room.side + BOX_PAD + 36.0 + ATTACH_GAP
+    // Everything below the button's top edge, and a gap.
+    let bottom = room.under + line_height(s, room) + 12.0 + BOX_PAD + 36.0 + 8.0 + if tools_stack(room) { 44.0 } else { 0.0 }
+    // What is left above, less the menu's own buttons and padding.
+    let list = std.f32.max(60.0, std.f32.min(320.0, v.height() - bottom - 112.0))
+    let back = v.style(ui.Style { overlay: true, pad: ui.Insets { left, top: 16.0, right: 16.0, bottom } })
+    let menu = v.style(ui.Style {
+        bg: .Some(rgb(p.soft)), border: .Some(rgb(p.line)), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(6.0)
+        shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.5
+    })
+    v.col("models", ui.Box { h: .Fill, justify: .End, style: back }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Close)
+        v.on_click(.ToggleModels)
+        v.describe_click_label("Close the model list")
+        v.col("menu", ui.Box { max_w: 400.0, gap: 4.0, style: menu }) { mut v =>
+            if !s.models.is_empty() {
+                v.scroll("list", ui.Box { max_h: list, gap: 2.0 }) { mut v =>
+                    for i in 0..s.models.len() { draw_model(p, s.models[i], i, s.model == .Some(i), mut v) }
+                }
+            }
+            push_button(p, mut v, "download", "", "Download a model", p.soft, p.text, .Open(.Download))
+            push_button(p, mut v, "refresh", "", "Refresh list", p.soft, p.text, .Refresh)
+        }
+    }
+}
+
+fn draw_model(p: Palette, m: Model, i: u64, on: bool, mut v: ui.View<Msg>) {
+    let st = v.style(press_style(p, if on { p.line } else { p.soft }, 9.0, 10.0))
+    let name = v.style(words(p.text, 14.0, ui.FACE_MEDIUM))
+    let quiet = v.style(words(p.muted, 12.0, ui.FACE_REGULAR))
+    let tick = v.style(words(p.accent, 14.0, ICON_FACE))
+    v.row_ix(i, ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(10.0, 9.0), style: st }) { mut v =>
+        v.on_click(.Pick(i))
+        v.describe_click_label(m.name)
+        v.describe_radio(on)
+        v.col("about", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("name", m.name, name)
+            v.text("detail", if m.thinks { "${m.detail}, can think" } else { m.detail.clone() }, quiet)
+        }
+        if on {
+            v.text("tick", ICON_DONE, tick)
+            v.decorative()
+        }
+    }
+}
+
+/// A font with its lines `pitch` times its size apart.
+fn spaced(size: f32, face: u8, pitch: f32) -> ui.Font { ui.Font { line_height: size * pitch, ..ui.Font.sized(size, face) } }
+
+fn ink_face(ink: Ink) -> u8 {
+    match ink { .Bold => ui.FACE_SEMIBOLD, .Italic => ITALIC_FACE, .Code => ui.FACE_MONO, _ => ui.FACE_REGULAR }
+}
+
+fn draw_words(p: Palette, pieces: [Piece], size: f32, width: f32, fg: u32, mut v: ui.View<Msg>) {
+    if pieces.len() == 1 && pieces[0].ink == .Plain {
+        let st = v.style(ui.Style { color: .Some(rgb(fg)), font: spaced(size, ui.FACE_REGULAR, 1.6) })
+        v.text("text", pieces[0].text, st)
+        return
+    }
+    // Summed character widths ignore kerning, so leave a little room.
+    let lines = wrap_pieces(pieces, width - 4.0) { c, ink => v.measure_bytes(c, ui.Font.sized(size, ink_face(ink))) }
+    v.col("lines", ui.Box {}) { mut v =>
+        for l in 0..lines.len() {
+            v.row_ix(l, ui.Box { align: .Center, min_h: size * 1.6 }) { mut v =>
+                for n in 0..lines[l].len() {
+                    let ink = lines[l][n].ink
+                    let color = if ink == .Faint { p.muted } else { fg }
+                    let st = v.style(words(color, size, ink_face(ink)))
+                    v.text("p$n", lines[l][n].text, st)
+                }
+            }
+        }
+    }
+}
+
+fn draw_table(p: Palette, rows: [Vec<Vec<Piece>>], width: f32, fg: u32, mut v: ui.View<Msg>) {
+    let cell = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
+    let rule = v.style(ui.Style { bg: .Some(rgb(p.line)) })
+    let each = width / rows[0].len().to_f32()
+    v.col("table", ui.Box {}) { mut v =>
+        for r in 0..rows.len() {
+            v.row("r$r", ui.Box {}) { mut v =>
+                for c in 0..rows[r].len() {
+                    v.col_ix(c, ui.Box { w: .Fixed(each), style: cell }) { mut v => draw_words(p, rows[r][c], 13.0, each - 16.0, fg, mut v) }
+                }
+            }
+            v.rect("line$r", ui.Box { h: .Fixed(1.0), style: rule })
+        }
+    }
+}
+
+/// `turn` is the reply whose code blocks get a Copy button, and `copied` the block that was just copied.
+fn draw_markdown(p: Palette, key: str, src: str, width: f32, fg: u32, turn: Option<u64>, copied: Option<u64>, mut v: ui.View<Msg>) {
+    let blocks = read_markdown(src)
+    let line = v.style(ui.Style { bg: .Some(rgb(p.line)) })
+    let quiet = v.style(ui.Style { color: .Some(rgb(p.muted)), font: spaced(16.0, ui.FACE_REGULAR, 1.6) })
+    v.col(key, ui.Box {}) { mut v =>
+        for i in 0..blocks.len() {
+            let b = blocks[i]
+            let top: f32 = if i == 0 { 0.0 } else if b.tight { 5.0 } else { 12.0 }
+            let indent = b.depth.to_f32() * 32.0
+            let inner = width - indent - if b.quoted { 15.0 } else { 0.0 }
+            v.row_ix(i, ui.Box { pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                if b.depth > 0 {
+                    v.row("mark", ui.Box { w: .Fixed(indent) }) { mut v =>
+                        v.space()
+                        v.text("marker", b.marker, quiet)
+                        v.rect("gap", ui.Box { w: .Fixed(8.0), h: .Fixed(1.0) })
+                    }
+                }
+                if b.quoted {
+                    v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: line })
+                    v.rect("barpad", ui.Box { w: .Fixed(12.0), h: .Fixed(1.0) })
+                }
+                v.col("body", ui.Box {}) { mut v =>
+                    match b.part {
+                        .Words { size, pieces } => draw_words(p, pieces, size, inner, fg, mut v)
+                        .Code(text) => {
+                            let box = v.style(ui.Style { bg: .Some(rgb(p.raised)), radius: 10.0, pad: ui.Insets { left: 16.0, top: if turn is .Some(_) { 4.0 } else { 12.0 }, right: 16.0, bottom: 12.0 } })
+                            let mono = v.style(ui.Style { color: .Some(rgb(fg)), font: spaced(13.0, ui.FACE_MONO, 1.6) })
+                            let small = v.style(words(p.muted, 12.0, ui.FACE_REGULAR))
+                            v.col("code", ui.Box { gap: 6.0, style: box }) { mut v =>
+                                v.row("top", ui.Box { align: .Center }) { mut v =>
+                                    v.text("lang", if b.lang.is_empty() { "code" } else { b.lang.clone() }, small)
+                                    v.space()
+                                    if turn is .Some(n) {
+                                        push_button(p, mut v, "copy", "", if copied == .Some(i) { "Copied" } else { "Copy code" }, p.raised, p.text, .CopyCode(n, i))
+                                        v.margin_x(0.0, -12.0)
+                                    }
+                                }
+                                v.text("text", text, mono)
+                            }
+                        }
+                        .Rule => v.rect("rule", ui.Box { h: .Fixed(1.0), style: line })
+                        .Table(rows) => draw_table(p, rows, inner, fg, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A file's icon and name, with `after` at the end of the row.
+fn draw_file(p: Palette, name: str, i: u64, w: ui.Sizing, mut v: ui.View<Msg>, after: (mut ui.View<Msg>) -> ()) {
+    let glyph = v.style(words(p.muted, 13.0, ICON_FACE))
+    let text = v.style(words(p.text, 13.0, ui.FACE_MEDIUM))
+    v.row("file$i", ui.Box { w, align: .Center, gap: 8.0 }) { mut v =>
+        v.text("icon", ICON_ATTACH, glyph)
+        v.decorative()
+        v.text_box("name", name, w, .Hug, text)
+        after(mut v)
+    }
+}
+
+/// What a turn's drawing depends on, besides its words.
+@derive(Copy)
+struct Look {
+    i: u64
+    live: bool
+    copied: bool
+    open: bool
+    /// The newest reply, which can be asked for again.
+    last: bool
+    /// The code block that was just copied.
+    code: Option<u64>
+    busy: bool
+    width: f32
+}
+
+fn Look.of(s: State, i: u64, width: f32) -> Look {
+    Look {
+        i, width, live: s.chatting && !s.discard && i >= s.target, copied: s.copied == .Some(i), open: s.thought == .Some(i), last: i + 1 == s.turns.len(), busy: s.busy
+        code: if s.copied_code is .Some((t, n)) && t == i { .Some(n) } else { .None }
+    }
+}
+
+/// Everything `draw_question` and `draw_reply` read, so unchanged turns are not parsed again each frame.
+fn Look.rev(k: Look, p: Palette, t: Turn) -> u64 {
+    let names = ""
+    for f in t.files { names.push("${f.name}/") }
+    std.hash.fnv1a(std.bytes.of_str("${p.bg} ${k.live} ${k.copied} ${k.open} ${k.last} ${k.busy} ${k.code ?? 9999} ${k.width} ${t.failed} $names ${t.model} ${t.note}\n${t.think}\n${t.text}"))
+}
+
+fn draw_question(p: Palette, t: Turn, k: Look, mut v: ui.View<Msg>) {
+    // Long messages read as text, not as a heading.
+    let size: f32 = if t.text.len() > 160 { 16.0 } else { 20.0 }
+    let st = v.style(ui.Style { color: .Some(rgb(p.accent)), font: spaced(size, ui.FACE_SEMIBOLD, 1.35) })
+    v.row("asked", ui.Box { gap: 8.0 }) { mut v =>
+        v.col("words", ui.Box { gap: 6.0 }) { mut v =>
+            for n in 0..t.files.len() { draw_file(p, t.files[n].name, n, .Hug, mut v) { _v => } }
+            if !t.text.is_empty() { v.text("text", t.text, st) }
+        }
+        if !k.busy { icon_button(p, mut v, "edit", ICON_EDIT, "Edit message", 32.0, p.bg, p.muted, .Edit(k.i)) }
+    }
+}
+
+/// The question as a text box. Sending it again drops everything after it.
+fn draw_edit(p: Palette, s: State, mut v: ui.View<Msg>) {
+    v.col("editing", ui.Box { gap: 8.0 }) { mut v =>
+        let st = input_style(p, mut v, "edit", s.edit.is_empty(), p.edge)
+        v.editor("edit", "Edit message", s.edit, s.edit_pane, ui.EditorSpec { h: .Fixed(96.0), style: st }) { move c => .EditText(move c) }
+        v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            push_button(p, mut v, "save", "", "Save and resend", p.accent, p.on_accent, .SaveEdit)
+            push_button(p, mut v, "cancel", "", "Cancel", p.soft, p.text, .Close)
+            let quiet = v.style(words(p.muted, 12.0, ui.FACE_REGULAR))
+            v.text("warn", "Replaces the messages after this one.", quiet)
+        }
+    }
+}
+
+fn draw_reply(p: Palette, t: Turn, k: Look, pair: bool, mut v: ui.View<Msg>) {
+    v.col("reply", ui.Box { gap: 12.0 }) { mut v =>
+        if pair {
+            let st = v.style(words(p.muted, 13.0, ui.FACE_SEMIBOLD))
+            let fits = one_line(t.model, 13.0, ui.FACE_SEMIBOLD, k.width, mut v)
+            v.text("model", fits, st)
+            v.describe_heading()
+        }
+        draw_answer(p, t, k, mut v)
+        // At the end of the reply, where a long one leaves the reader.
+        if !k.live {
+            v.row("facts", ui.Box { align: .Center, gap: 14.0 }) { mut v => draw_facts(p, t, k, pair, mut v) }
+        }
+    }
+}
+
+fn draw_answer(p: Palette, t: Turn, k: Look, mut v: ui.View<Msg>) {
+    v.col("answer", ui.Box { gap: 10.0 }) { mut v =>
+        if !t.think.is_empty() {
+            push_button(p, mut v, "think", if k.open { ICON_DOWN } else { ICON_RIGHT }, "Thinking", p.bg, p.muted, .ToggleThought(k.i))
+            // Lines the icon up with the text below.
+            v.margin_x(-12.0, 0.0)
+            if k.open { draw_markdown(p, "thought", t.think, k.width, p.muted, .None, .None, mut v) }
+        }
+        if !t.text.is_empty() { draw_markdown(p, "text", t.text, k.width, p.text, .Some(k.i), k.code, mut v) }
+        if t.failed {
+            // Boxed, because its color is close to the question's.
+            let card = v.style(ui.Style { bg: .Some(rgb(p.danger_bg)), radius: 10.0, pad: ui.Insets.xy(16.0, 12.0) })
+            let st = v.style(words(p.danger, 14.0, ui.FACE_MEDIUM))
+            v.col("failed", ui.Box { style: card }) { mut v => v.text("text", t.note, st) }
+        } else if k.live && t.text.is_empty() {
+            let st = v.style(words(p.muted, 16.0, ui.FACE_REGULAR))
+            v.text("wait", if t.think.is_empty() { "Waiting for the model" } else { "The model is thinking" }, st)
+        }
+    }
+}
+
+/// Copy and Regenerate, then the model and the reply's length and speed.
+fn draw_facts(p: Palette, t: Turn, k: Look, pair: bool, mut v: ui.View<Msg>) {
+    let again = k.last && !k.busy && !pair
+    if !t.text.is_empty() {
+        push_button(p, mut v, "copy", if k.copied { ICON_DONE } else { ICON_COPY }, if k.copied { "Copied" } else { "Copy" }, p.bg, p.text, .Copy(k.i))
+        v.margin_x(-12.0, if again { -10.0 } else { 0.0 })
+    }
+    if again {
+        push_button(p, mut v, "again", ICON_AGAIN, "Regenerate", p.bg, p.text, .Regenerate)
+        if t.text.is_empty() { v.margin_x(-12.0, 0.0) }
+    }
+    if t.failed { return }
+    let st = v.style(words(p.muted, 13.0, ui.FACE_REGULAR))
+    if !pair && !t.model.is_empty() && k.width >= 560.0 {
+        let fits = one_line(t.model, 13.0, ui.FACE_REGULAR, k.width - 430.0, mut v)
+        v.text("model", fits, st)
+    }
+    let n: u64 = 0
+    for fact in t.note.split(", ") {
+        if !fact.is_empty() { v.text("fact$n", fact, st) }
+        n += 1
+    }
+}
+
+fn draw_chat(p: Palette, s: State, room: Room, mut v: ui.View<Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: room.edge, top: 16.0, right: room.edge, bottom: 8.0 } })
+    v.scroll("chat", ui.Box { h: .Fill, style: pad }) { mut v => v.col("center", ui.Box { align: .Center }) { mut v =>
+        v.col("turns", ui.Box { max_w: COLUMN, gap: 16.0 }) { mut v =>
+            for i in 0..s.turns.len() {
+                let t = s.turns[i]
+                let k = Look.of(s, i, room.column)
+                if s.editing == .Some(i) {
+                    v.col("e$i", ui.Box {}) { mut v => draw_edit(p, s, mut v) }
+                } else if t.user {
+                    v.col_rev("t$i", k.rev(p, t), ui.Box {}) { mut v => draw_question(p, t, k, mut v) }
+                } else if i + 1 < s.turns.len() && s.turns[i + 1].side {
+                    draw_pair(p, s, i, room, mut v)
+                } else if !t.side {
+                    v.col_rev("t$i", k.rev(p, t), ui.Box { pad: ui.Insets { bottom: 32.0 } }) { mut v => draw_reply(p, t, k, false, mut v) }
+                }
+            }
+        }
+    } }
+}
+
+fn draw_halves(p: Palette, s: State, i: u64, width: f32, mut v: ui.View<Msg>) {
+    for n in i..i + 2 {
+        let k = Look.of(s, n, width)
+        v.col_rev("t$n", k.rev(p, s.turns[n]), ui.Box { w: .Fixed(width) }) { mut v => draw_reply(p, s.turns[n], k, true, mut v) }
+    }
+}
+
+/// Two models' replies to one message, side by side where there is room.
+fn draw_pair(p: Palette, s: State, i: u64, room: Room, mut v: ui.View<Msg>) {
+    let beside = room.column >= 560.0
+    let width = if beside { (room.column - 24.0) / 2.0 } else { room.column }
+    v.col("pair$i", ui.Box { gap: 12.0, pad: ui.Insets { bottom: 32.0 } }) { mut v =>
+        if beside {
+            v.row("both", ui.Box { gap: 24.0 }) { mut v => draw_halves(p, s, i, width, mut v) }
+        } else {
+            v.col("both", ui.Box { gap: 24.0 }) { mut v => draw_halves(p, s, i, width, mut v) }
+        }
+        if i + 2 == s.turns.len() && !s.busy {
+            push_button(p, mut v, "again", ICON_AGAIN, "Regenerate both", p.bg, p.text, .Regenerate)
+            v.margin_x(-12.0, 0.0)
+        }
+    }
+}
+
+fn draw_hello(p: Palette, mascot: ui.ImageId, room: Room, mut v: ui.View<Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: room.edge, right: room.edge, bottom: 24.0 } })
+    let big = v.style(words(p.accent, 32.0, ui.FACE_SEMIBOLD))
+    v.col("hello", ui.Box { h: .Fill, align: .Center, justify: .End, style: pad }) { mut v =>
+        v.col("words", ui.Box { max_w: COLUMN }) { mut v =>
+            // What is left above the title and message box. Short windows go without the mascot.
+            let side = std.f32.min(168.0, v.height() * 0.64 - 290.0)
+            if side >= 72.0 && !mascot.is_none() {
+                v.image("mascot", ui.Size { w: side, h: side }, mascot)
+                // The picture's faded edge should not push it out of line with the title.
+                v.margin_x(-14.0, 0.0)
+                v.describe_image("DialForge mascot")
+            }
+            v.text("title", "What would you like to ask?", big)
+            v.describe_heading()
+        }
+    }
+}
+
+fn draw_notice(p: Palette, s: State, mut v: ui.View<Msg>) {
+    let card = v.style(ui.Style { bg: .Some(rgb(p.danger_bg)), radius: 14.0, pad: ui.Insets.xy(16.0, 12.0) })
+    let st = v.style(words(p.danger, 14.0, ui.FACE_MEDIUM))
+    v.row("notice", ui.Box { align: .Center, gap: 16.0, style: card }) { mut v =>
+        v.text_box("text", s.notice, .Fill, .Hug, st)
+        v.describe_live_polite()
+        if s.relist { push_button(p, mut v, "refresh", "", "Refresh", p.accent, p.on_accent, .Refresh) }
+    }
+}
+
+fn draw_modes(p: Palette, s: State, mut v: ui.View<Msg>) {
+    let quiet = v.style(words(p.muted, 13.0, ui.FACE_REGULAR))
+    if s.model is .Some(m) && !s.models[m].thinks {
+        v.text("nothink", "Thinking not available", quiet)
+        return
+    }
+    v.text("thinking", "Thinking", quiet)
+    let track = v.style(ui.Style { bg: .Some(rgb(p.bg)), radius: 10.0, pad: ui.Insets.all(2.0) })
+    v.row("modes", ui.Box { w: .Hug, gap: 2.0, style: track }) { mut v =>
+        let modes: [Think; 3] = [.Auto, .On, .Off]
+        let names: [str; 3] = ["Auto", "On", "Off"]
+        for i in 0..3u64 {
+            let on = s.think == modes[i]
+            let st = v.style(ui.Style {
+                color: .Some(rgb(if on { p.text } else { p.muted })), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center)
+                pad: ui.Insets.xy(0.0, 6.0), ..press_style(p, if on { p.line } else { p.bg }, 8.0, 0.0)
+            })
+            v.button_box(names[i], names[i], .Fixed(48.0), .Fixed(30.0), st, .SetThink(modes[i]))
+            v.describe_radio(on)
+        }
+    }
+}
+
+/// Too little room for the model button, the thinking switch and Send on one line.
+fn tools_stack(room: Room) -> bool { room.column < 644.0 }
+
+/// The line under the message box. A new chat's breaks in two when it does not fit.
+fn line_height(s: State, room: Room) -> f32 { if s.turns.is_empty() && room.column < 500.0 { 40.0 } else { 20.0 } }
+
+fn draw_source(p: Palette, s: State, mut v: ui.View<Msg>) {
+    let name = if s.model is .Some(i) { one_line(s.models[i].name, 13.0, ui.FACE_SEMIBOLD, 200.0, mut v) } else { "No model" }
+    let st = v.style(press_style(p, if s.picking { p.line } else { p.soft }, 9.0, 12.0))
+    let strong = v.style(words(p.text, 13.0, ui.FACE_SEMIBOLD))
+    let glyph = v.style(words(p.muted, 10.0, ICON_FACE))
+    v.row("source", ui.Box { w: .Hug, align: .Center, gap: ATTACH_GAP }) { mut v =>
+        icon_button(p, mut v, "attach", ICON_ATTACH, "Attach files", 36.0, p.raised, p.text, .Attach)
+        v.row("model", ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, gap: 8.0, style: st }) { mut v =>
+            v.on_click(.ToggleModels)
+            v.describe_click_label("Choose a model, now ${if s.model is .Some(i) { s.models[i].name.clone() } else { "none" }}")
+            v.text("name", name, strong)
+            v.text("icon", ICON_UP, glyph)
+            v.decorative()
+        }
+    }
+}
+
+fn draw_think_and_send(p: Palette, s: State, mut v: ui.View<Msg>) {
+    v.row("think", ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, gap: 10.0 }) { mut v => draw_modes(p, s, mut v) }
+    v.space()
+    draw_send(p, s, mut v)
+}
+
+fn draw_composer(p: Palette, s: State, room: Room, mut v: ui.View<Msg>) {
+    let foot = v.style(ui.Style { pad: ui.Insets { left: room.edge, right: room.edge, bottom: room.under } })
+    v.col("foot", ui.Box { align: .Center, style: foot }) { mut v =>
+        v.col("inner", ui.Box { max_w: COLUMN, gap: 12.0 }) { mut v =>
+            if !s.notice.is_empty() { draw_notice(p, s, mut v) }
+            draw_message(p, s, room, mut v)
+            if s.turns.is_empty() { draw_hint(p, s, room, mut v) } else { draw_context(p, s, mut v) }
+        }
+    }
+}
+
+/// How full the model's memory of this chat is.
+fn draw_context(p: Palette, s: State, mut v: ui.View<Msg>) {
+    let (used, limit) = s.context()
+    let share = std.f32.min(1.0, used.to_f32() / limit.to_f32())
+    let quiet = v.style(words(p.muted, 12.0, ui.FACE_REGULAR))
+    let track = v.style(ui.Style { bg: .Some(rgb(p.line)), radius: 2.0 })
+    let fill = v.style(ui.Style { bg: .Some(rgb(if share >= 0.9 { p.danger } else { p.accent })), radius: 2.0 })
+    v.row("context", ui.Box { h: .Fixed(20.0), align: .Center, gap: 10.0 }) { mut v =>
+        v.text("text", "Context $used of $limit tokens (estimate)", quiet)
+        v.row("track", ui.Box { w: .Fixed(96.0), h: .Fixed(4.0), style: track }) { mut v =>
+            v.rect("fill", ui.Box { w: .Fixed(96.0 * share), h: .Fixed(4.0), style: fill })
+        }
+        v.describe_range(share * 100.0, 0.0, 100.0)
+    }
+}
+
+fn draw_hint(p: Palette, s: State, room: Room, mut v: ui.View<Msg>) {
+    let quiet = v.style(words(p.muted, 13.0, ui.FACE_REGULAR))
+    let about = one_line(if is_local(s.server) { "Chats run on your own machine through Ollama." } else { "Chats are sent to ${s.server}" }, 13.0, ui.FACE_REGULAR, room.column - if room.column < 500.0 { 0.0 } else { 180.0 }, mut v)
+    let keys = "Shift+Enter for a new line"
+    let high = line_height(s, room)
+    if high > 20.0 {
+        v.col("hint", ui.Box { h: .Fixed(high), gap: 2.0 }) { mut v =>
+            v.text("about", about, quiet)
+            v.text("keys", keys, quiet)
+        }
+    } else {
+        v.row("hint", ui.Box { h: .Fixed(high), align: .Center }) { mut v =>
+            v.text("about", about, quiet)
+            v.space()
+            v.text("keys", keys, quiet)
+        }
+    }
+}
+
+fn draw_message(p: Palette, s: State, room: Room, mut v: ui.View<Msg>) {
+    let box_id = v.scope_id().child("message")
+    let card = v.style(ui.Style {
+        bg: .Some(rgb(p.raised)), border: .Some(rgb(p.edge)), border_w: 1.0
+        radius: 16.0, pad: ui.Insets.all(BOX_PAD), focus_for: box_id.child("draft")
+    })
+    v.col("message", ui.Box { gap: 6.0, style: card }) { mut v =>
+        if !s.files.is_empty() {
+            v.scroll("files", ui.Box { max_h: 120.0 }) { mut v =>
+                let quiet = v.style(words(p.muted, 12.0, ui.FACE_REGULAR))
+                for i in 0..s.files.len() {
+                    draw_file(p, s.files[i].name, i, .Hug, mut v) { mut v =>
+                        v.text("size", s.files[i].size(), quiet)
+                        icon_button(p, mut v, "remove", ICON_CLOSE, "Remove ${s.files[i].name}", 28.0, p.raised, p.muted, .Detach(i))
+                    }
+                }
+            }
+        }
+        if s.compare {
+            let quiet = v.style(words(p.muted, 13.0, ui.FACE_REGULAR))
+            let names: Vec<str> = []
+            let at: Vec<u64> = []
+            let on: Option<u64> = .None
+            for i in 0..s.models.len() {
+                if s.model == .Some(i) { continue }
+                if s.other() == .Some(i) { on = .Some(at.len()) }
+                names.push(s.models[i].name.clone())
+                at.push(i)
+            }
+            v.col("compare", ui.Box { gap: 6.0, pad: ui.Insets.xy(10.0, 4.0) }) { mut v =>
+                v.text("label", if names.is_empty() { "Download a second model to compare" } else { "Compare with" }, quiet)
+                if !names.is_empty() { draw_chips(p, mut v, "others", names, on, room.column - 38.0) { i => .PickOther(at[i]) } }
+            }
+        }
+        let st = v.style(ui.Style {
+            bg: .Some(rgb(p.raised)), color: .Some(rgb(if s.draft.is_empty() { p.muted } else { p.text })), radius: 9.0
+            pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(16.0, ui.FACE_REGULAR)
+        })
+        v.editor("draft", "Message the model", s.draft, s.draft_pane, ui.EditorSpec { h: .Fixed(64.0), style: st }) { move c => .Draft(move c) }
+        v.on_key(.Enter, ui.Mods {}, .Send)
+        if tools_stack(room) {
+            v.col("tools", ui.Box { gap: 8.0 }) { mut v =>
+                draw_source(p, s, mut v)
+                // Lines the label up with the message text.
+                v.row("line", ui.Box { align: .Center, pad: ui.Insets { left: 10.0 } }) { mut v => draw_think_and_send(p, s, mut v) }
+            }
+        } else {
+            v.row("tools", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+                draw_source(p, s, mut v)
+                draw_think_and_send(p, s, mut v)
+            }
+        }
+    }
+}
+
+fn draw_send(p: Palette, s: State, mut v: ui.View<Msg>) {
+    if s.chatting {
+        big_button(p, mut v, "stop", "Stop", p.text, p.bg, .Stop)
+    } else {
+        let ready = (!s.draft.is_empty() || !s.files.is_empty()) && !(s.model is .None)
+        icon_button(p, mut v, "send", ICON_SEND, "Send", 36.0, if ready { p.accent } else { p.line }, if ready { p.on_accent } else { p.muted }, .Send)
+    }
+}
+
+fn labelled(p: Palette, mut v: ui.View<Msg>, key: str, label: str, body: (mut ui.View<Msg>) -> ()) {
+    let st = v.style(words(p.text, 14.0, ui.FACE_MEDIUM))
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", label, st)
+        body(mut v)
+    }
+}
+
+fn draw_option(p: Palette, s: State, i: u64, mut v: ui.View<Msg>) {
+    let changed = !s.options[i].trim().is_empty()
+    let bad = changed && !is_number(s.options[i])
+    let name = v.style(words(if changed { p.text } else { p.muted }, 13.0, ui.FACE_REGULAR))
+    v.col_ix(i, ui.Box { gap: 4.0, align: .End }) { mut v =>
+        v.row("line", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text_box("label", OPTION_LABELS[i], .Fill, .Hug, name)
+            if changed { icon_button(p, mut v, "reset", ICON_CLOSE, "Reset ${OPTION_LABELS[i]}", 28.0, p.panel, p.muted, .Option(i, "")) }
+            let st = input_style(p, mut v, "value", !changed, if bad { p.danger } else { p.edge })
+            v.field("value", "Default", s.options[i], ui.FieldSpec { w: .Fixed(104.0), style: st }) { move t => .Option(i, move t) }
+            v.describe_label(OPTION_LABELS[i])
+        }
+        if bad {
+            let st = v.style(words(p.danger, 12.0, ui.FACE_REGULAR))
+            v.text("bad", "Enter a number", st)
+            v.describe_live_polite()
+        }
+    }
+}
+
+fn draw_settings(p: Palette, s: State, narrow: bool, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { bg: .Some(rgb(p.panel)), pad: ui.Insets.xy(20.0, 16.0) })
+    v.scroll("settings", ui.Box { w: .Fixed(SETTINGS), h: .Fill, gap: 18.0, style: side }) { mut v =>
+        let head = v.style(words(p.text, 16.0, ui.FACE_SEMIBOLD))
+        let quiet = v.style(words(p.muted, 13.0, ui.FACE_REGULAR))
+        v.col("top", ui.Box { gap: 2.0 }) { mut v =>
+            v.row("bar", ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0 }) { mut v =>
+                v.text("title", "Model settings", head)
+                v.describe_heading()
+                v.space()
+                let changed = !s.extra.trim().is_empty() || !s.system.is_empty()
+                for o in s.options { changed = changed || !o.trim().is_empty() }
+                if changed { push_button(p, mut v, "reset", "", "Reset all", p.soft, p.text, .ResetSettings) }
+                if narrow { icon_button(p, mut v, "close", ICON_CLOSE, "Close settings", 36.0, p.soft, p.text, .ToggleSettings) }
+            }
+            v.text("blank", "Blank fields use the model's own defaults.", quiet)
+        }
+        labelled(p, mut v, "server", "Ollama server") { mut v =>
+            let good = !(server_url(s.server) is .None)
+            let st = input_style(p, mut v, "value", false, if good { p.edge } else { p.danger })
+            v.field("value", SERVER, s.server, ui.FieldSpec { style: st }) { move t => .Server(move t) }
+            v.describe_label("Ollama server")
+            v.on_key(.Enter, ui.Mods {}, .Refresh)
+            if !good {
+                let bad = v.style(words(p.danger, 12.0, ui.FACE_REGULAR))
+                v.text("bad", "Enter an http address, such as $SERVER", bad)
+                v.describe_live_polite()
+            }
+            push_button(p, mut v, "connect", "", if s.busy && !s.chatting { "Connecting" } else { "Connect" }, p.soft, p.text, .Refresh)
+        }
+        labelled(p, mut v, "presets", "Saved prompts") { mut v =>
+            let names: Vec<str> = []
+            let on: Option<u64> = .None
+            for i in 0..s.presets.len() {
+                names.push(s.presets[i].name.clone())
+                if s.presets[i].text == s.system.text().to_owned() { on = .Some(i) }
+            }
+            draw_chips(p, mut v, "list", names, on, SETTINGS - 40.0) { i => .UsePreset(i) }
+        }
+        labelled(p, mut v, "sys", "System prompt") { mut v =>
+            let st = input_style(p, mut v, "system", s.system.is_empty(), p.edge)
+            v.editor("system", "None", s.system, s.system_pane, ui.EditorSpec { h: .Fixed(76.0), style: st }) { move c => .System(move c) }
+            v.describe_label("System prompt")
+            let known = s.system.is_empty()
+            for x in s.presets { known = known || x.text == s.system.text().to_owned() }
+            if !known {
+                v.row("keep", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    name_field(p, mut v, "name", "Preset name", s.preset_name, .SavePreset) { move t => .PresetName(move t) }
+                    push_button(p, mut v, "save", "", "Save preset", p.soft, p.text, .SavePreset)
+                }
+            }
+        }
+        labelled(p, mut v, "sampling", "Sampling") { mut v => for i in 0..6u64 { draw_option(p, s, i, mut v) } }
+        labelled(p, mut v, "length", "Length") { mut v => for i in 6..8u64 { draw_option(p, s, i, mut v) } }
+        labelled(p, mut v, "extra", "Other options (JSON)") { mut v =>
+            let st = input_style(p, mut v, "value", s.extra.is_empty(), p.edge)
+            v.field("value", "{\"num_gpu\": 20}", s.extra, ui.FieldSpec { style: st }) { move t => .Extra(move t) }
+            v.describe_label("Other options (JSON)")
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = Palette.of(s.light)
+    let root = v.style(ui.Style { bg: .Some(rgb(p.bg)) })
+    let room = Room.measure(s, mut v)
+    v.stack("app", ui.Box { h: .Fill, style: root }) { mut v =>
+        let ctrl = ui.Mods { cmd: true }
+        v.key(.Char { ch: 107 }, ctrl, .FindChat(room.narrow))
+        v.key(.Char { ch: 98 }, ctrl, if room.narrow { .ToggleChats } else { .ToggleSidebar })
+        v.key(.Char { ch: 111 }, ui.Mods { cmd: true, shift: true }, .NewChat)
+        v.key(.Char { ch: 47 }, ctrl, .Open(.Keys))
+        v.key(.Escape, ui.Mods {}, .Close)
+        v.row("root", ui.Box { h: .Fill }) { mut v =>
+            if room.side > 0.0 { draw_sidebar(p, s, false, mut v) }
+            v.col("main", ui.Box { h: .Fill }) { mut v =>
+                draw_header(p, s, room, mut v)
+                if s.turns.is_empty() { draw_hello(p, if s.light { s.mascot_light } else { s.mascot }, room, mut v) } else { draw_chat(p, s, room, mut v) }
+                draw_composer(p, s, room, mut v)
+            }
+            if s.settings && !room.narrow { draw_settings(p, s, false, mut v) }
+        }
+        let over = v.style(ui.Style { overlay: true })
+        if s.settings && room.narrow {
+            v.row("side", ui.Box { h: .Fill, justify: .End, style: over }) { mut v =>
+                v.key(.Escape, ui.Mods {}, .ToggleSettings)
+                draw_settings(p, s, true, mut v)
+            }
+        }
+        if s.browsing && room.narrow {
+            v.row("chats", ui.Box { h: .Fill, style: over }) { mut v =>
+                v.key(.Escape, ui.Mods {}, if s.menu is .None && s.renaming is .None && s.folder_menu.is_empty() { .ToggleChats } else { .Close })
+                draw_sidebar(p, s, true, mut v)
+                v.col("rest", ui.Box { h: .Fill }) { mut v =>
+                    v.on_click(.ToggleChats)
+                    v.describe_click_label("Close chats")
+                }
+            }
+        }
+        if s.picking { draw_models(p, s, room, mut v) }
+        draw_tip(p, s, room, mut v)
+        if s.dialog is .Some(d) { draw_dialog(p, s, d, mut v) }
+    }
+}
+
+/// Applies one worker event.
+pub fn State.apply(mut s: State, move e: Event) {
+    match move e {
+        .Models(list) => {
+            s.busy = false
+            s.offline = false
+            let old = s.model_name()
+            s.model = .None
+            for i in 0..list.len() { if list[i].name == old { s.model = .Some(i) } }
+            if s.model is .None && list.len() > 0 { s.model = .Some(0) }
+            s.relist = list.is_empty()
+            if s.relist { s.notice = "No chat models installed. Download one from the model menu." }
+            s.models = move list
+        }
+        .Delta { text, think } => {
+            if s.discard || s.turns.is_empty() { return }
+            s.turns[s.target].text.push(text)
+            s.turns[s.target].think.push(think)
+        }
+        .Done(note) => s.finish(note, false)
+        .Failed(why) => if s.chatting { s.finish(why, true) } else { s.busy = false; s.offline = true; s.relist = true; s.notice = why }
+        .Pulling { status, done, total } => {
+            s.pull_status = status
+            // A model is one large part and some tiny ones, so only the largest moves the bar.
+            if total > 0 && total >= s.pull_total { s.pull_total = total; s.pull_done = done }
+        }
+        .Pulled => { s.pulling = false; s.pull_status = "${s.pull_name} is ready"; s.pull_name = ""; s.reload = true }
+        .PullFailed(why) => { s.pulling = false; s.pull_status = why }
+    }
+}
+
+fn State.model_name(s: State) -> str {
+    if s.model is .Some(i) { s.models[i].name.clone() } else { s.wanted.clone() }
+}
+
+pub fn State.saved_settings(s: State) -> Settings {
+    let marks: Vec<Mark> = []
+    for c in s.chats {
+        if c.pinned || !c.name.is_empty() || !c.folder.is_empty() { marks.push(Mark { id: c.id, name: c.name.clone(), pinned: c.pinned, folder: c.folder.clone() }) }
+    }
+    Settings { model: s.model_name(), think: s.think, system: s.system.text().to_owned(), options: s.options.clone(), extra: s.extra.clone(), panel: s.settings
+        light: s.light, collapsed: s.collapsed, server: s.server.clone(), folders: s.folders.clone(), presets: s.presets.clone(), marks }
+}
+
+/// Copies the open chat into the saved list and marks it to be written.
+pub fn State.keep(mut s: State) {
+    if s.turns.is_empty() { return }
+    let id = s.chat ?? s.next_id
+    if s.chat is .None {
+        s.chat = .Some(id)
+        s.next_id += 1
+        s.chats.push(Chat { id, turns: [] })
+    }
+    if s.find(id) is .Some(i) { s.chats[i].turns = s.turns.clone() }
+    s.unsaved.push(id)
+    s.search()
+}
+
+pub fn State.find(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.chats.len() { if s.chats[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Lists the chats that match the search. It runs when either changes, not on every frame.
+fn State.search(mut s: State) {
+    s.found.clear()
+    let q = std.text.lower(s.query.trim())
+    if q.is_empty() { return }
+    for c in s.chats { if c.has(q) { s.found.push(c.id) } }
+}
+
+/// The model to compare with: the one picked, or the first other one.
+pub fn State.other(s: State) -> Option<u64> {
+    for i in 0..s.models.len() { if s.model != .Some(i) && s.models[i].name == s.rival { return .Some(i) } }
+    for i in 0..s.models.len() { if s.model != .Some(i) { return .Some(i) } }
+    .None
+}
+
+/// Roughly how many tokens the next request takes, and the limit. Four characters make about one token.
+pub fn State.context(s: State) -> (u64, u64) {
+    let chars = s.system.text().len()
+    for t in s.turns {
+        if t.side || t.failed { continue }
+        chars += t.text.len()
+        for f in t.files { if !f.image { chars += f.data.len() } }
+    }
+    // Ollama's own default when neither the user nor the model says otherwise.
+    let limit = std.text.parse_u64(s.options[6].trim()) catch { _ => 0 }
+    ((chars + 3) / 4, if limit > 0 { limit } else { 4096 })
+}
+
+/// Keeps what has arrived of a running reply, as Stop would.
+pub fn State.keep_partial(mut s: State) {
+    if !s.chatting || s.discard || s.turns.is_empty() { return }
+    for i in s.target..s.turns.len() { s.turns[i].note = "Stopped" }
+    s.keep()
+}
+
+/// Empties the chat area. A running reply is stopped and the rest of it dropped.
+priv fn State.leave_chat(mut s: State, stops: std.sync.Channel<bool>) {
+    s.turns.clear()
+    s.chat = .None
+    s.copied = .None
+    s.copied_code = .None
+    s.thought = .None
+    s.editing = .None
+    s.queue = .None
+    if !s.relist { s.notice = "" }
+    if s.chatting { s.discard = true; let _ = stops.try_send(true) }
+}
+
+priv fn State.finish(mut s: State, note: str, failed: bool) {
+    if !s.discard && !s.turns.is_empty() {
+        s.turns[s.target].note = note.clone()
+        s.turns[s.target].failed = failed
+        s.keep()
+        // `Poll` sends the second model's job.
+        if s.queue is .Some(_) { s.target += 1; s.due = true; return }
+    }
+    s.busy = false
+    s.chatting = false
+    s.discard = false
+}
+
+/// Asks for a reply to `turns`, which end with a question, and makes them the open chat.
+/// When that can't be done nothing changes but the notice.
+priv fn State.ask(mut s: State, move turns: Vec<Turn>, mut cmds: ui.Cmds<Msg>, jobs: std.sync.Channel<Job>) -> bool {
+    if s.busy || turns.is_empty() { return false }
+    // Without a model the notice already says how to get one.
+    let .Some(m) = s.model else { return false }
+    let .Some(server) = server_url(s.server) else { s.notice = "The Ollama server address should look like $SERVER"; return false }
+    let asked: Vec<u64> = [m]
+    if s.compare && s.other() is .Some(o) { asked.push(o) }
+    let bodies: Vec<str> = []
+    for a in asked {
+        if !s.models[a].sees {
+            for f in turns[turns.len() - 1].files {
+                if f.image { s.notice = "${s.models[a].name} can't see images. Remove ${f.name} or pick another model."; return false }
+            }
+        }
+        bodies.push(chat_body(s.models[a], s.system.text().to_owned(), turns, s.think, s.options, s.extra) catch {
+            BadSetting { why } => { s.notice = why; return false }
+        })
+    }
+    s.relist = false
+    s.notice = ""
+    s.editing = .None
+    s.thought = .None
+    s.target = turns.len()
+    s.turns = move turns
+    for a in asked { s.turns.push(Turn { user: false, model: s.models[a].name.clone(), side: a != m }) }
+    s.keep()
+    let _ = jobs.try_send(.Chat(server.clone(), bodies[0].clone()))
+    s.queue = if bodies.len() > 1 { .Some(.Chat(server, bodies[1].clone())) } else { .None }
+    s.busy = true
+    s.chatting = true
+    s.jump = true
+    s.wake(mut cmds)
+    true
+}
+
+/// Starts listening for worker events, unless that is already going on.
+priv fn State.wake(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.polling { return }
+    s.polling = true
+    cmds.send(.Poll)
+}
+
+/// Closes menus, dialogs and name fields.
+priv fn State.close(mut s: State) {
+    s.picking = false
+    s.menu = .None
+    s.renaming = .None
+    s.folder_menu = ""
+    s.dialog = .None
+    s.copied_all = false
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, jobs: std.sync.Channel<Job>, stops: std.sync.Channel<bool>, events: std.sync.Channel<Event>) {
+    match move msg {
+        .Draft(c) => { let _ = s.draft.apply_change(c) }
+        .System(c) => { let _ = s.system.apply_change(c) }
+        .Option(i, t) => s.options[i] = move t
+        .Extra(t) => s.extra = move t
+        .SetThink(t) => s.think = t
+        .ToggleModels => { let open = !s.picking; s.close(); s.picking = open; s.browsing = false }
+        .Pick(i) => { s.model = .Some(i); s.picking = false }
+        .ToggleSettings => s.settings = !s.settings
+        .ResetSettings => {
+            s.options = Vec.filled(8, "")
+            s.extra = ""
+            if new_editor("system-doc", "system", "") is .Some((d, p)) { s.system = move d; s.system_pane = p }
+        }
+        .ToggleThought(i) => s.thought = if s.thought == .Some(i) { .None } else { .Some(i) }
+        .Refresh => if !s.busy {
+            s.busy = true
+            s.relist = false
+            s.notice = ""
+            let _ = jobs.try_send(.ListModels(s.server.clone()))
+            s.wake(mut cmds)
+        }
+        .Copy(i) => if i < s.turns.len() {
+            s.copy = .Some(s.turns[i].text.clone())
+            s.copied = .Some(i)
+            cmds.after(std.time.millis(1500), .CopyShown)
+        }
+        .CopyShown => { s.copied = .None; s.copied_code = .None; s.copied_all = false }
+        .NewChat => {
+            s.keep_partial()
+            s.leave_chat(stops)
+            s.close()
+            s.browsing = false
+        }
+        .ToggleChats => { s.browsing = !s.browsing; s.close() }
+        .OpenChat(id) => {
+            s.browsing = false
+            s.close()
+            if s.chat == .Some(id) { return }
+            s.keep_partial()
+            s.leave_chat(stops)
+            for c in s.chats { if c.id == id { s.turns = c.turns.clone(); s.chat = .Some(id) } }
+            s.jump = true
+        }
+        .DeleteChat(id) => {
+            s.close()
+            let open = s.chat == .Some(id)
+            if open { s.keep_partial() }
+            let .Some(at) = s.find(id) else { return }
+            let .Some(chat) = s.chats.try_remove(at) else { return }
+            if open { s.leave_chat(stops) }
+            s.gone = .Some(Gone { chat: move chat, at, open })
+            s.unsaved.push(id)
+            s.search()
+            cmds.after(std.time.millis(8000), .Forget(id))
+        }
+        .Undo => if std.mem.take(mut s.gone) is .Some(g) {
+            let id = g.chat.id
+            if g.open && s.chat is .None && s.turns.is_empty() && !s.busy { s.turns = g.chat.turns.clone(); s.chat = .Some(id); s.jump = true }
+            s.chats.insert(std.num.min(g.at, s.chats.len()), g.chat.clone()) catch { _ => () }
+            s.unsaved.push(id)
+            s.search()
+        }
+        .Forget(id) => if s.gone is .Some(g) && g.chat.id == id { s.gone = .None }
+        .Query(t) => { s.query = move t; s.search() }
+        .Pin(id) => if s.find(id) is .Some(i) { s.chats[i].pinned = !s.chats[i].pinned; s.dirty = true }
+        .RowMenu(id) => { let open = s.menu != .Some(id); s.close(); s.name = ""; if open { s.menu = .Some(id) } }
+        .StartRename(id) => if s.find(id) is .Some(i) { s.close(); s.renaming = .Some(id); s.name = s.chats[i].title() }
+        .RenameText(t) => s.name = move t
+        .SaveRename => {
+            let name = s.name.trim().clone()
+            if s.renaming is .Some(id) && s.find(id) is .Some(i) && !name.is_empty() { s.chats[i].name = name; s.dirty = true; s.search() }
+            s.renaming = .None
+        }
+        .Move(id, folder) => if s.find(id) is .Some(i) { s.chats[i].folder = move folder; s.dirty = true; s.close() }
+        .FolderText(t) => s.name = move t
+        .AddFolder(id) => {
+            let name = s.name.trim().clone()
+            if name.is_empty() { return }
+            if !s.folders.contains(name) { s.folders.push(name.clone()) }
+            if s.find(id) is .Some(i) { s.chats[i].folder = name }
+            s.dirty = true
+            s.close()
+        }
+        .FolderMenu(f) => { let open = s.folder_menu != f; s.close(); if open { s.name = f.clone(); s.folder_menu = move f } }
+        .SaveFolder => {
+            let name = s.name.trim().clone()
+            let old = s.folder_menu.clone()
+            s.close()
+            if name.is_empty() || old.is_empty() || s.folders.contains(name) { return }
+            for i in 0..s.folders.len() { if s.folders[i] == old { s.folders[i] = name.clone() } }
+            for i in 0..s.chats.len() { if s.chats[i].folder == old { s.chats[i].folder = name.clone() } }
+            s.dirty = true
+        }
+        .DropFolder => {
+            let old = s.folder_menu.clone()
+            s.close()
+            s.folders.retain({ f => f != old })
+            for i in 0..s.chats.len() { if s.chats[i].folder == old { s.chats[i].folder = "" } }
+            s.dirty = true
+        }
+        .ToggleSidebar => { s.collapsed = !s.collapsed; s.close(); s.dirty = true }
+        .FindChat(narrow) => {
+            s.close()
+            if narrow { s.browsing = true } else { s.collapsed = false }
+            // The field is there from the next frame on.
+            cmds.after(std.time.millis(60), .Focus(ui.key("app").child(if narrow { "chats" } else { "root" }).child("sidebar").child("search")))
+        }
+        .Focus(id) => cmds.focus(id)
+        .ToggleCompare => s.compare = !s.compare
+        .PickOther(i) => if i < s.models.len() { s.rival = s.models[i].name.clone() }
+        .ToggleTheme => { s.light = !s.light; s.dirty = true }
+        .Open(d) => {
+            s.close()
+            s.dialog = .Some(d)
+            let first = match d { .Report => "report", .Download => "name", _ => "close" }
+            cmds.after(std.time.millis(60), .Focus(ui.key("app").child("dialog").child("card").child(if d == .Download { "ask" } else { "top" }).child(first)))
+        }
+        .Close => {
+            // Setup is done: see whether Ollama answers now.
+            if s.dialog == .Some(.Setup) { cmds.send(.Refresh) }
+            s.close()
+            s.editing = .None
+        }
+        .SaveExport => s.export = true
+        .CopyExport => if s.chat is .Some(id) && s.find(id) is .Some(i) {
+            s.copy = .Some(s.chats[i].markdown())
+            s.copied_all = true
+            cmds.after(std.time.millis(1500), .CopyShown)
+        }
+        .Report(c) => { let _ = s.report.apply_change(c) }
+        .CopyReport => {
+            s.copy = .Some("DialForge Pilot $VERSION\nModel: ${s.model_name()}\nServer: ${s.server}\n\n${s.report.text()}")
+            s.copied_all = true
+            cmds.after(std.time.millis(1500), .CopyShown)
+        }
+        .Edit(i) => if i < s.turns.len() && !s.busy {
+            if new_editor("edit-doc", "edit", s.turns[i].text) is .Some((d, p)) { s.edit = move d; s.edit_pane = p; s.editing = .Some(i) }
+        }
+        .EditText(c) => { let _ = s.edit.apply_change(c) }
+        .SaveEdit => if s.editing is .Some(i) && i < s.turns.len() {
+            let turns: Vec<Turn> = []
+            for n in 0..i + 1 { turns.push(s.turns[n].clone()) }
+            turns[i].text = s.edit.text().trim().clone()
+            if turns[i].text.is_empty() && turns[i].files.is_empty() { return }
+            let _ = s.ask(move turns, mut cmds, jobs)
+        }
+        .Regenerate => {
+            let turns = s.turns.clone()
+            while !turns.is_empty() && !turns[turns.len() - 1].user { turns.truncate(turns.len() - 1) }
+            let _ = s.ask(move turns, mut cmds, jobs)
+        }
+        .CopyCode(i, n) => if i < s.turns.len() {
+            let blocks = read_markdown(s.turns[i].text)
+            if n < blocks.len() && blocks[n].part is .Code(text) {
+                s.copy = .Some(text.clone())
+                s.copied_code = .Some((i, n))
+                cmds.after(std.time.millis(1500), .CopyShown)
+            }
+        }
+        .PullName(t) => if !s.pulling { s.pull_name = move t }
+        .Pull => {
+            s.pull_name = s.pull_name.trim().clone()
+            if s.pulling || s.pull_name.is_empty() { return }
+            let .Some(server) = server_url(s.server) else { s.pull_status = "The Ollama server address should look like $SERVER"; return }
+            s.pulling = true
+            s.pull_status = ""
+            s.pull_done = 0
+            s.pull_total = 0
+            s.pull = .Some((server, s.pull_name.clone()))
+            s.wake(mut cmds)
+        }
+        .CancelPull => s.cancel_pull = true
+        .Server(t) => s.server = move t
+        .UsePreset(i) => if i < s.presets.len() && new_editor("system-doc", "system", s.presets[i].text) is .Some((d, p)) { s.system = move d; s.system_pane = p }
+        .PresetName(t) => s.preset_name = move t
+        .SavePreset => {
+            let name = s.preset_name.trim().clone()
+            if name.is_empty() || s.system.is_empty() { return }
+            s.presets.retain({ x => x.name != name })
+            s.presets.push(Preset { name, text: s.system.text().to_owned() })
+            s.preset_name = ""
+            s.dirty = true
+        }
+        .GetOllama => s.link = "https://ollama.com/download"
+        .Attach => s.attach = true
+        .Detach(i) => if i < s.files.len() { let _ = s.files.try_remove(i) }
+        .Stop => {
+            if std.mem.take(mut s.queue) is .Some(_) { s.turns[s.target + 1].note = "Stopped" }
+            let _ = stops.try_send(true)
+        }
+        .Send => {
+            let text = s.draft.text().trim().clone()
+            if text.is_empty() && s.files.is_empty() { return }
+            let turns = s.turns.clone()
+            turns.push(Turn { user: true, text, files: s.files.clone() })
+            if !s.ask(move turns, mut cmds, jobs) { return }
+            s.files.clear()
+            if new_editor("draft-doc", "draft", "") is .Some((d, p)) { s.draft = move d; s.draft_pane = p }
+        }
+        .Poll => {
+            let moved = false
+            while events.try_recv() is .Ok(e) { s.apply(move e); moved = true }
+            if moved { s.follow = true }
+            if std.mem.take(mut s.due) && std.mem.take(mut s.queue) is .Some(job) { let _ = jobs.try_send(move job) }
+            if s.reload && !s.busy { s.reload = false; s.busy = true; let _ = jobs.try_send(.ListModels(s.server.clone())) }
+            s.polling = s.busy || s.pulling
+            if s.polling { cmds.after(std.time.millis(33), .Poll) }
+        }
+    }
+}
+
+priv fn new_editor(doc: str, pane: str, text: str) -> Option<(ui.SharedDocument, ui.authority.Owner)> {
+    let d = ui.SharedDocument.new(ui.key(doc), text.clone(), ui.doc.HistoryLimit {}, 1)?
+    let p = d.mount(ui.key(pane), 1)?
+    .Some((move d, p))
+}
+
+/// Asks for files and adds them to the next message. A file that can't be used is named in the notice.
+pub fn attach_files(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Attach text files or images"), allows_multiple: true }) catch {
+        _ => { s.notice = "The file picker could not open. Try again."; return }
+    }
+    let .Some(paths) = picked else { return }
+    if !s.relist { s.notice = "" }
+    for p in paths {
+        try { s.files.push(read_file(p)?) } catch { BadFile { why } => { s.notice = why } }
+    }
+}
+
+/// Asks where to save the open chat as Markdown.
+pub fn export_chat(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let .Some(id) = s.chat else { return }
+    let .Some(i) = s.find(id) else { return }
+    let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions { title: .Some("Export chat"), default_name: .Some("chat.md"), allowed_extensions: ["md"] }) catch {
+        _ => { s.notice = "The save window could not open. Try again."; return }
+    }
+    let .Some(path) = picked else { return }
+    std.sys.Fs.write_atomic(path, s.chats[i].markdown()) catch { _ => { s.notice = "Couldn't save to $path"; return } }
+    s.close()
+}
+
+pub fn mascot_image() -> Option<image.Image> {
+    try { .Some(image.decode(std.enc.base64_decode_vec(std.bytes.of_str(MASCOT), .Standard)?, image.Caps {})?) } catch { _ => .None }
+}
+
+/// The mascot cut to a crisp circle. Its soft dark edge, made for the dark theme, would look like a smudge on white.
+fn mascot_disc(m: image.Image) -> Vec<u8> {
+    let out = m.pixels.clone()
+    let half = m.w.to_f32() / 2.0
+    for y in 0..m.h.to_u64() {
+        for x in 0..m.w.to_u64() {
+            let dx = x.to_f32() + 0.5 - half
+            let dy = y.to_f32() + 0.5 - half
+            let inside = half * 0.76 - std.f32.sqrt(dx * dx + dy * dy)
+            out[(y * m.w.to_u64() + x) * 4 + 3] = (std.f32.min(1.0, std.f32.max(0.0, inside)) * 255.0).to_u8()
+        }
+    }
+    out
+}
+
+priv fn run_window(mut s: State, jobs: std.sync.Channel<Job>, stops: std.sync.Channel<bool>, events: std.sync.Channel<Event>, pulls: std.sync.Channel<(str, str)>, cancels: std.sync.Channel<bool>, dir: str) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.font(ICON_FACE, ICON_FONT)
+    r.font(ITALIC_FACE, "${std.sys.Env.var("WINDIR") ?? "C:/Windows"}/Fonts/segoeuii.ttf")
+    let opened = false
+    let drawn = false
+    let chat = ui.key("app").child("root").child("main").child("chat")
+    // The furthest the chat has been scrolled since the last jump. Above it, the reader has scrolled up.
+    let end: f32 = 0.0
+    while r.next(
+        mut s,
+        { s, mut sh => sh.window_with(ui.app.MAIN, "DialForge", ui.app.WindowSpec { theme: if s.light { .Light } else { .Dark }, ..ui.app.WindowSpec.standard(1180.0, 780.0) }) },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds, jobs, stops, events) },
+    ) {
+        opened = opened || r.is_open(ui.app.MAIN)
+        if opened && !drawn {
+            drawn = true
+            if mascot_image() is .Some(m) {
+                let light = mascot_disc(m)
+                let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                    s.mascot = sh.upload_image(m.pixels, m.w.to_u64(), m.h.to_u64())
+                    s.mascot_light = sh.upload_image(light, m.w.to_u64(), m.h.to_u64())
+                }
+                r.invalidate_all()
+            }
+        }
+        if r.find_slot(ui.app.MAIN) is .Some(ix) && move r.take_slot(ix) is .Some(lw) {
+            let at = lw.session.scene.scroll_of(chat)
+            let jump = std.mem.take(mut s.jump)
+            end = if jump { 0.0 } else if at < 1_000_000.0 { std.f32.max(end, at) } else { end }
+            if (std.mem.take(mut s.follow) && at > end - 40.0) || jump {
+                // Past the end: the next layout clamps it to the last line.
+                let _ = lw.session.scene.set_host_scroll(chat, 1_000_000.0, .Settled, r.now_ns())
+            }
+            r.restore_slot(ix, move lw)
+        }
+        if std.mem.take(mut s.copy) is .Some(text) {
+            if !ui.engine.host_clipboard_write(r.window_handle(ui.app.MAIN), text) {
+                s.copied = .None
+                s.notice = "Couldn't copy: another program is using the clipboard. Try again."
+                r.invalidate_all()
+            }
+        }
+        if std.mem.take(mut s.attach) {
+            attach_files(mut s)
+            r.invalidate_all()
+        }
+        if std.mem.take(mut s.pull) is .Some(job) { let _ = pulls.try_send(move job) }
+        if std.mem.take(mut s.cancel_pull) { let _ = cancels.try_send(true) }
+        if std.mem.take(mut s.export) {
+            export_chat(mut s)
+            r.invalidate_all()
+        }
+        let link = std.mem.take(mut s.link)
+        if !link.is_empty() {
+            ui.desktop.open_url(link) catch { _ => { s.notice = "Couldn't open the browser. Go to $link"; r.invalidate_all() } }
+        }
+        if std.mem.take(mut s.dirty) || !s.unsaved.is_empty() {
+            let ids = std.mem.take(mut s.unsaved)
+            save(dir, s.saved_settings(), s.chats, ids) catch {
+                _ => {
+                    s.notice = "Couldn't save to $dir. Check that the disk is not full."
+                    r.invalidate_all()
+                }
+            }
+        }
+    }
+    s.keep_partial()
+    // The window is gone, so there is nowhere left to report a failure.
+    if opened { save(dir, s.saved_settings(), s.chats, s.unsaved) catch { _ => () } }
+    if opened { 0 } else { 2 }
+}
+
+pub fn main() -> u8 {
+    provide {
+        ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, http.TlsNone, http.LiteralLookup, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv
+        std.tasks.Tasks = std.tasks.PoolTasks
+    } {
+        let dir = data_dir()
+        let moved = adopt("${std.sys.Env.var("APPDATA") ?? "."}/LLM Flow", dir)
+        let saved = load(dir)
+        if saved.notice.is_empty() { saved.notice = moved }
+        let first = saved.first
+        let .Some(state) = State.new(move saved, (std.sys.Clock.wall().ns / 1_000_000).to_u64()) else { return 1 }
+        // `ui.app.run` has no startup message, so the first list loads before the window opens.
+        state.apply(list_models(state.server))
+        if first && state.models.is_empty() { state.dialog = .Some(.Setup) }
+        let jobs = std.sync.Channel.new<Job>(4)
+        let stops = std.sync.Channel.new<bool>(1)
+        let events = std.sync.Channel.unbounded<Event>()
+        let pulls = std.sync.Channel.new<(str, str)>(1)
+        let cancels = std.sync.Channel.new<bool>(1)
+        let code: u8 = 0
+        scope {
+            let task = fork { worker(jobs, stops, events) }
+            let loads = fork { puller(pulls, cancels, events) }
+            code = run_window(mut state, jobs, stops, events, pulls, cancels, dir)
+            jobs.close()
+            stops.close()
+            pulls.close()
+            cancels.close()
+            task.join_ok()
+            loads.join_ok()
+        }
+        jobs.release()
+        stops.release()
+        events.release()
+        pulls.release()
+        cancels.release()
+        code
+    }
+}

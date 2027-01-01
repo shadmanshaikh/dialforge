@@ -1,0 +1,171 @@
+/// Keeps settings and chats as JSON files under %APPDATA%\DialForge, one file per chat.
+namespace dialforge
+
+@derive(std.Json)
+pub struct Settings {
+    pub model: str = ""
+    pub think: Think = .Auto
+    pub system: str = ""
+    pub options: Vec<str> = Vec.filled(8, "")
+    pub extra: str = ""
+    pub panel: bool = false
+    pub light: bool = false
+    /// The chat list is hidden.
+    pub collapsed: bool = false
+    pub server: str = SERVER
+    /// What the user set on chats. It is kept here so that chat files stay plain lists of turns.
+    @std.Json(omit_empty: true)
+    pub marks: Vec<Mark> = []
+    @std.Json(omit_empty: true)
+    pub folders: Vec<str> = []
+    @std.Json(omit_empty: true)
+    pub presets: Vec<Preset> = first_presets()
+}
+
+@derive(Eq, std.Json)
+pub struct Mark {
+    pub id: u64
+    pub name: str = ""
+    pub pinned: bool = false
+    pub folder: str = ""
+}
+
+/// A system prompt saved under a name.
+@derive(Eq, std.Json)
+pub struct Preset {
+    pub name: str
+    pub text: str
+}
+
+fn first_presets() -> Vec<Preset> {
+    [
+        Preset { name: "Code reviewer", text: "Review the code I send. List bugs first, then improvements." }
+        Preset { name: "Translator", text: "Translate what I send into English and keep the tone." }
+        Preset { name: "Concise", text: "Answer in as few words as possible." }
+    ]
+}
+
+pub struct Chat {
+    /// Creation time in milliseconds, and the file's name.
+    pub id: u64
+    pub turns: Vec<Turn>
+    /// Set by the user. Without one the first message is the title.
+    pub name: str = ""
+    pub pinned: bool = false
+    pub folder: str = ""
+}
+
+pub struct Loaded {
+    pub settings: Settings
+    /// Oldest first.
+    pub chats: Vec<Chat>
+    pub notice: str
+    /// Nothing was ever saved here.
+    pub first: bool = false
+}
+
+/// The user's name for the chat, or the first line's worth of its first message.
+pub fn Chat.title(c: Chat) -> str {
+    if !c.name.is_empty() { return c.name.clone() }
+    if c.turns.is_empty() { return "Empty chat" }
+    let first = c.turns[0]
+    let line = if first.text.is_empty() && !first.files.is_empty() { first.files[0].name.clone() } else { first.text.replace("\n", " ") }
+    let bytes = std.bytes.of_str(line)
+    if bytes.len() <= 48 { return line }
+    let end: u64 = 48
+    while end > 0 && (bytes[end] & 0xC0) == 0x80 { end -= 1 }
+    "${line[0..end]}\u{2026}"
+}
+
+pub fn data_dir() -> str needs { std.sys.Env } { "${std.sys.Env.var("APPDATA") ?? "."}/DialForge" }
+
+/// Moves settings and chats out of `old`, the folder from before the app was renamed. Nothing is overwritten.
+/// It runs at every start, because an old copy of the app may still save there. Returns a notice if something stayed behind.
+pub fn adopt(old: str, dir: str) -> str needs { std.sys.Fs } {
+    try {
+        if !std.sys.Fs.exists(old)? { return "" }
+        std.sys.Fs.make_dir_all("$dir/chats")?
+        let names: Vec<str> = ["settings.json"]
+        if std.sys.Fs.exists("$old/chats")? { for e in std.sys.Fs.list("$old/chats")? { names.push("chats/${e.name}") } }
+        for n in names {
+            if std.sys.Fs.exists("$old/$n")? && !std.sys.Fs.exists("$dir/$n")? { std.sys.Fs.rename("$old/$n", "$dir/$n")? }
+        }
+        ""
+    } catch { _ => "Some older chats could not be moved. They are still in $old" }
+}
+
+pub fn load(dir: str) -> Loaded needs { std.sys.Fs } {
+    let out = Loaded { settings: Settings {}, chats: [], notice: "" }
+    let path = "$dir/settings.json"
+    if (std.sys.Fs.exists(path) catch { _ => false }) {
+        try {
+            out.settings = std.json.decode<Settings>(std.sys.Fs.read_text(path)?)?
+            out.settings.options.truncate(8)
+            while out.settings.options.len() < 8 { out.settings.options.push("") }
+        } catch {
+            _ => {
+                out.notice = "Settings could not be read, so defaults are in use. The old file is settings.bad.json in $dir"
+                // Saving would overwrite the file, so move it aside first.
+                std.sys.Fs.rename(path, "$dir/settings.bad.json") catch { _ => { out.notice = "Settings could not be read, so defaults are in use." } }
+            }
+        }
+    } else { out.first = true }
+    let unread: u64 = 0
+    for e in std.sys.Fs.list("$dir/chats") catch { _ => [] } {
+        let name = std.text.strip_suffix(e.name, ".json") catch { _ => continue }
+        let id = std.text.parse_u64(name) catch { _ => continue }
+        // An unreadable chat stays on disk untouched: its id is never reused.
+        try {
+            out.chats.push(Chat { id, turns: std.json.decode<Vec<Turn>>(std.sys.Fs.read_text("$dir/chats/${e.name}")?)? })
+        } catch { _ => { unread += 1 } }
+    }
+    if unread > 0 && out.notice.is_empty() { out.notice = "$unread saved chats could not be read. Their files are still in $dir/chats" }
+    out.chats.sort_by({ a, b => a.id.cmp(b.id) })
+    for m in out.settings.marks {
+        for i in 0..out.chats.len() {
+            if out.chats[i].id == m.id {
+                out.chats[i].name = m.name.clone()
+                out.chats[i].pinned = m.pinned
+                out.chats[i].folder = m.folder.clone()
+            }
+        }
+    }
+    out
+}
+
+/// Writes the settings and every chat named in `ids`; an id no longer in `chats` has its file removed.
+pub fn save(dir: str, settings: Settings, chats: [Chat], ids: [u64]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/chats")?
+    std.sys.Fs.write_atomic("$dir/settings.json", std.json.encode(settings))?
+    for id in ids {
+        let path = "$dir/chats/$id.json"
+        let found = false
+        for c in chats {
+            if c.id == id { found = true; std.sys.Fs.write_atomic(path, std.json.encode(c.turns))? }
+        }
+        if !found && std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    }
+}
+
+/// Whether the chat's title or any message in it contains `q`, which is lowercase.
+pub fn Chat.has(c: Chat, q: str) -> bool {
+    if std.text.lower(c.title()).contains(q) { return true }
+    for t in c.turns { if std.text.lower(t.text).contains(q) { return true } }
+    false
+}
+
+/// The chat as Markdown, questions as headings.
+pub fn Chat.markdown(c: Chat) -> str {
+    let out = "# ${c.title()}"
+    for t in c.turns {
+        if t.user {
+            out.push("\n\n## ${if t.text.is_empty() { "Attached files" } else { t.text.clone() }}")
+            for f in t.files { out.push("\n\nAttached: ${f.name}") }
+        } else if !t.text.is_empty() {
+            if !t.model.is_empty() { out.push("\n\n### ${t.model}") }
+            out.push("\n\n${t.text}")
+        }
+    }
+    out.push("\n")
+    out
+}

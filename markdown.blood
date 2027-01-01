@@ -1,0 +1,200 @@
+/// Turns a reply's Markdown into blocks the chat can draw, and wraps mixed-style text into lines.
+namespace dialforge
+
+@derive(Copy, Eq)
+pub enum Ink { Plain, Bold, Italic, Code, Link, Faint }
+
+@derive(Eq)
+pub struct Piece {
+    pub text: str
+    pub ink: Ink
+}
+
+pub enum Part {
+    Words { size: f32, pieces: Vec<Piece> }
+    Code(str)
+    Rule
+    /// Rows of cells; the first row is the header.
+    Table(Vec<Vec<Vec<Piece>>>)
+}
+
+pub struct Block {
+    pub part: Part
+    /// How many lists the block is inside.
+    pub depth: u64 = 0
+    pub quoted: bool = false
+    /// The bullet or number, on a list item's first block.
+    pub marker: str = ""
+    /// The language named on a code block.
+    pub lang: str = ""
+    pub tight: bool = false
+}
+
+/// Adds text to the end of a run, joining it to the last piece when the style matches.
+priv fn add(mut out: Vec<Piece>, text: str, ink: Ink) {
+    if text.is_empty() { return }
+    let n = out.len()
+    if n > 0 && out[n - 1].ink == ink { out[n - 1].text.push(text) } else { out.push(Piece { text: text.clone(), ink }) }
+}
+
+priv struct InlineReader {
+    out: Vec<Piece> = []
+    base: Ink
+    strong: u64 = 0
+    em: u64 = 0
+    del: u64 = 0
+    linked: bool = false
+    dest: str = ""
+    label: str = ""
+}
+
+priv fn InlineReader.put(mut r: InlineReader, text: str, ink: Ink) {
+    r.label.push(text)
+    add(mut r.out, text, ink)
+}
+
+priv fn InlineReader.take(mut r: InlineReader, e: md.Inline) {
+    let ink: Ink = if r.linked { .Link } else if r.del > 0 { .Faint } else if r.strong > 0 { .Bold } else if r.em > 0 { .Italic } else { r.base }
+    match e {
+        .Text { text } => r.put(std.text.from_utf8_lossy(text), ink)
+        .Code { text } => r.put(std.text.from_utf8_lossy(text), .Code)
+        .Html { text } => {
+            let t = std.text.from_utf8_lossy(text)
+            r.put(if t == "<br>" || t == "<br/>" || t == "<br />" { "\n" } else { t }, ink)
+        }
+        .Autolink { text, .. } => r.put(std.text.from_utf8_lossy(text), .Link)
+        .Open { tag } => match tag { .Strong => { r.strong += 1 }, .Em => { r.em += 1 }, .Del => { r.del += 1 } }
+        .Close { tag } => match tag { .Strong => { r.strong -= 1 }, .Em => { r.em -= 1 }, .Del => { r.del -= 1 } }
+        .Link { dest, .. } => r.link(dest)
+        .Image { dest, .. } => r.link(dest)
+        .EndLink => r.end_link()
+        .EndImage => r.end_link()
+        // Models end lines with a single newline and mean it, so soft breaks are kept too.
+        .Break { .. } => r.put("\n", ink)
+    }
+}
+
+priv fn InlineReader.link(mut r: InlineReader, dest: [u8]) {
+    r.linked = true
+    r.dest = std.text.from_utf8_lossy(dest)
+    r.label = ""
+}
+
+priv fn InlineReader.end_link(mut r: InlineReader) {
+    r.linked = false
+    // Links cannot be clicked, so the address is shown.
+    if r.dest != r.label { add(mut r.out, " (${r.dest})", .Faint) }
+}
+
+priv fn read_inline(src: [u8], cell: bool, base: Ink, mut inlines: md.Inlines) -> Vec<Piece> {
+    let r = InlineReader { base }
+    if cell { inlines.parse_cell(src) { e => r.take(e) } } else { inlines.parse(src) { e => r.take(e) } }
+    std.mem.take(mut r.out)
+}
+
+priv fn read_table(table: [u8], columns: [md.TableColumn], body: u64, mut inlines: md.Inlines) -> Vec<Vec<Vec<Piece>>> {
+    let head: Vec<Vec<Piece>> = []
+    for c in columns { head.push(read_inline(c.cell.slice(table), true, .Bold, mut inlines)) }
+    let rows: Vec<Vec<Vec<Piece>>> = [move head]
+    let spans: Vec<md.Span> = []
+    for line in std.text.lines(std.text.from_utf8_lossy(table[body..table.len()])) {
+        let bytes = std.bytes.of_str(line)
+        md.split_table_row(bytes, mut spans)
+        let row: Vec<Vec<Piece>> = []
+        for i in 0..columns.len() {
+            row.push(if i < spans.len() { read_inline(spans[i].slice(bytes), true, .Plain, mut inlines) } else { [] })
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
+pub fn read_markdown(src: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    md.parse_events(src, .Gfm) { batch, mut inlines =>
+        let depth: u64 = 0
+        let quotes: u64 = 0
+        let marker = ""
+        for i in 0..batch.events.len() {
+            let part: Option<Part> = match batch.events[i] {
+                .Quote { count } => { quotes += count; .None }
+                .EndQuote { count } => { quotes -= count; .None }
+                .EndList { count, .. } => { depth -= count; .None }
+                .EndItem => .None
+                .Item { kind, position, task } => {
+                    if position is .First { .. } { depth += 1 }
+                    marker = match task {
+                        .Checked => "\u{2611}"
+                        .Unchecked => "\u{2610}"
+                        .None => if kind is .Ordered { start } { "$start." } else { "\u{2022}" }
+                    }
+                    .None
+                }
+                .Heading { level, text } => .Some(Part.Words {
+                    size: if level == 1 { 20.0 } else if level == 2 { 18.0 } else if level == 3 { 17.0 } else { 16.0 }
+                    pieces: read_inline(text.slice(batch.text), false, .Bold, mut inlines)
+                })
+                .Para { text, .. } => .Some(Part.Words { size: 16.0, pieces: read_inline(text.slice(batch.text), false, .Plain, mut inlines) })
+                .Raw { text } => .Some(Part.Words { size: 16.0, pieces: [Piece { text: std.text.from_utf8_lossy(text.slice(batch.text)), ink: .Plain }] })
+                .Rule => .Some(Part.Rule)
+                .Code { text, .. } => .Some(Part.Code(std.text.trim_end(std.text.from_utf8_lossy(text.slice(batch.text)))))
+                .Table { text, layout } => .Some(Part.Table(read_table(text.slice(batch.text), batch.columns[layout.start..layout.end], layout.body, mut inlines)))
+            }
+            if move part is .Some(p) {
+                let lang = if batch.events[i] is .Code { info, .. } { std.text.from_utf8_lossy(info.slice(batch.text)) } else { "" }
+                out.push(Block { lang, part: move p, depth, quoted: quotes > 0, marker: std.mem.take(mut marker), tight: md.is_tight_para(batch.events, i) })
+            }
+        }
+    }
+    out
+}
+
+/// Wraps pieces into lines no wider than `width`. Lines break at spaces; a word wider than a line is cut.
+pub fn wrap_pieces(pieces: [Piece], width: f32, measure: |[u8], Ink| -> f32) -> Vec<Vec<Piece>> {
+    let lines: Vec<Vec<Piece>> = []
+    let line: Vec<Piece> = []
+    let word: Vec<Piece> = []
+    let line_w: f32 = 0.0
+    let word_w: f32 = 0.0
+    for p in pieces {
+        let bytes = std.bytes.of_str(p.text)
+        let at: u64 = 0
+        while at < bytes.len() {
+            let end = at + 1
+            while end < bytes.len() && (bytes[end] & 0xC0) == 0x80 { end += 1 }
+            let c = p.text[at..end].clone()
+            if c == "\n" || c == " " {
+                for w in word { add(mut line, w.text, w.ink) }
+                word.clear()
+                line_w += word_w
+                word_w = 0.0
+                if c == "\n" {
+                    lines.push(std.mem.take(mut line))
+                    line_w = 0.0
+                } else if line_w > 0.0 {
+                    add(mut line, c, p.ink)
+                    line_w += measure(bytes[at..end], p.ink)
+                }
+                at = end
+                continue
+            }
+            let w = measure(bytes[at..end], p.ink)
+            if line_w + word_w + w > width {
+                if line_w > 0.0 {
+                    lines.push(std.mem.take(mut line))
+                    line_w = 0.0
+                }
+                if word_w + w > width && word_w > 0.0 {
+                    lines.push(std.mem.take(mut word))
+                    word_w = 0.0
+                }
+            }
+            add(mut word, c, p.ink)
+            word_w += w
+            at = end
+        }
+    }
+    for w in word { add(mut line, w.text, w.ink) }
+    if !line.is_empty() { lines.push(move line) }
+    lines
+}

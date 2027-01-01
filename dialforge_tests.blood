@@ -1,0 +1,325 @@
+namespace dialforge
+
+priv fn blanks() -> Vec<str> { Vec.filled(8, "") }
+
+test "blank settings send no options and no think" {
+    let m = Model { name: "a:1", thinks: true }
+    let body = chat_body(m, " ", [Turn { user: true, text: "hi \"you\"" }], .Auto, blanks(), "")?
+    assert body == "{\"model\":\"a:1\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi \\\"you\\\"\"}],\"options\":{}}"
+}
+
+test "settings reach the request and think follows the model" {
+    let opts = blanks()
+    opts[0] = "0.5"
+    opts[6] = " 4096 "
+    let turns = [Turn { user: true, text: "q" }, Turn { user: false, text: "a", think: "hmm" }, Turn { user: false, text: "x", failed: true }]
+    let body = chat_body(Model { name: "m", thinks: true }, "Be brief", turns, .Off, opts, "{\"num_gpu\": 20}")?
+    let v = std.json.Value.parse(body)?
+    assert v.get("think")?.as_bool() == .Some(false)
+    assert v.get("messages")?.len() == 3
+    assert v.get("options")?.encode() == "{\"temperature\":0.5,\"num_ctx\":4096,\"num_gpu\":20}"
+    assert !chat_body(Model { name: "m" }, "", turns, .Off, opts, "")?.contains("\"think\"")
+}
+
+test "bad settings are refused" {
+    let opts = blanks()
+    opts[2] = "forty"
+    assert (try chat_body(Model { name: "m" }, "", [], .Auto, opts, "")) is .Err(_)
+    assert (try chat_body(Model { name: "m" }, "", [], .Auto, blanks(), "[1]")) is .Err(_)
+}
+
+test "reply lines become events" {
+    assert parse_line(std.bytes.of_str("{\"message\":{\"content\":\"\",\"thinking\":\"Hm\"},\"done\":false}")) is .Delta { text, think } && text == "" && think == "Hm"
+    assert parse_line(std.bytes.of_str("{\"done\":true,\"eval_count\":12,\"eval_duration\":139800000}")) is .Done(n) && n == "12 tokens, 85.8 tokens/s"
+    assert parse_line(std.bytes.of_str("{\"error\":\"model 'nope' not found\"}")) is .Failed(e) && e == "model 'nope' not found"
+}
+
+test "embedding models are left out of the list" {
+    let list = parse_models("{\"models\":[{\"name\":\"chat\",\"details\":{\"parameter_size\":\"2B\",\"quantization_level\":\"Q4\"},\"capabilities\":[\"completion\",\"thinking\"]},{\"name\":\"embed\",\"capabilities\":[\"embedding\"]}]}")?
+    assert list.len() == 1 && list[0].thinks && list[0].detail == "2B, Q4"
+}
+
+test "a send streams into the last turn and stop keeps the text" {
+    let jobs = std.sync.Channel.new<Job>(4)
+    let stops = std.sync.Channel.new<bool>(1)
+    let events = std.sync.Channel.unbounded<Event>()
+    let cmds = ui.Cmds.new<Msg>()
+    let assert .Some(s) = State.new(Loaded { settings: Settings {}, chats: [], notice: "" }, 7)
+    s.apply(.Models([Model { name: "m", thinks: true }]))
+    s.draft = ui.SharedDocument.new(ui.key("draft-doc"), "hello", ui.doc.HistoryLimit {}, 1) ?? s.draft
+    on(mut s, .Send, mut cmds, jobs, stops, events)
+    assert s.busy && s.turns.len() == 2 && s.draft.is_empty() && jobs.len() == 1
+    let _ = events.send(.Delta { text: "", think: "Hm" })
+    let _ = events.send(.Delta { text: "Hi", think: "" })
+    on(mut s, .Stop, mut cmds, jobs, stops, events)
+    let _ = events.send(.Done("Stopped"))
+    on(mut s, .Poll, mut cmds, jobs, stops, events)
+    assert stops.len() == 1 && !s.busy && s.turns[1].text == "Hi" && s.turns[1].think == "Hm" && s.turns[1].note == "Stopped"
+    on(mut s, .Copy(1), mut cmds, jobs, stops, events)
+    assert s.copy == .Some("Hi") && s.copied == .Some(1)
+    assert s.chats.len() == 1 && s.chats[0].id == 7 && s.chats[0].turns == s.turns
+    s.unsaved.clear()
+    // Leaving mid-reply keeps the text so far, and the late end of it must not reach the next chat.
+    s.draft = ui.SharedDocument.new(ui.key("draft-doc"), "more", ui.doc.HistoryLimit {}, 1) ?? s.draft
+    on(mut s, .Send, mut cmds, jobs, stops, events)
+    let _ = events.send(.Delta { text: "Part", think: "" })
+    on(mut s, .Poll, mut cmds, jobs, stops, events)
+    on(mut s, .NewChat, mut cmds, jobs, stops, events)
+    let _ = events.send(.Done("late"))
+    on(mut s, .Poll, mut cmds, jobs, stops, events)
+    assert s.turns.is_empty() && !s.busy && s.chats.len() == 1 && s.chats[0].turns[3].text == "Part" && s.chats[0].turns[3].note == "Stopped"
+    on(mut s, .OpenChat(7), mut cmds, jobs, stops, events)
+    assert s.turns.len() == 4 && s.chat == .Some(7)
+    on(mut s, .Pin(7), mut cmds, jobs, stops, events)
+    on(mut s, .DeleteChat(7), mut cmds, jobs, stops, events)
+    assert s.chats.is_empty() && s.turns.is_empty() && s.chat is .None
+    on(mut s, .Undo, mut cmds, jobs, stops, events)
+    assert s.chats.len() == 1 && s.chats[0].pinned && s.turns.len() == 4 && s.chat == .Some(7) && s.gone is .None
+    on(mut s, .DeleteChat(7), mut cmds, jobs, stops, events)
+    on(mut s, .Forget(7), mut cmds, jobs, stops, events)
+    on(mut s, .Undo, mut cmds, jobs, stops, events)
+    assert s.chats.is_empty() && s.turns.is_empty()
+    jobs.release()
+    stops.release()
+    events.release()
+}
+
+test "settings and chats survive a restart, and a broken file is not lost" {
+    provide { std.sys.MemFs } {
+        let chats = [Chat { id: 5, turns: [Turn { user: true, text: "h\u{e9} \"q\"" }, Turn { user: false, text: "**a**", note: "n" }] }, Chat { id: 30, turns: [Turn { user: true, text: "x" }] }]
+        let opts = blanks()
+        opts[3] = "0.1"
+        save("d", Settings { model: "m", think: .Off, system: "Be brief", options: opts, panel: false }, chats, [5, 30])?
+        let back = load("d")
+        assert back.notice == "" && back.settings.model == "m" && back.settings.think == .Off && back.settings.system == "Be brief" && back.settings.options[3] == "0.1" && !back.settings.panel
+        assert back.chats.len() == 2 && back.chats[0].id == 5 && back.chats[0].turns == chats[0].turns
+        save("d", Settings {}, [], [5])?
+        std.sys.Fs.write_atomic("d/chats/30.json", "[{")?
+        std.sys.Fs.write_atomic("d/settings.json", "{")?
+        let broken = load("d")
+        assert broken.chats.is_empty() && !broken.notice.is_empty() && broken.settings.options.len() == 8
+        assert std.sys.Fs.read_text("d/settings.bad.json")? == "{" && std.sys.Fs.read_text("d/chats/30.json")? == "[{"
+        std.sys.Fs.write_atomic("d/settings.json", "{\"options\":[\"1\"]}")?
+        assert load("d").settings.options.len() == 8
+    }
+}
+
+test "markdown becomes blocks" {
+    let b = read_markdown("# Hi\n\nSome **bold** and `code`.\n\n1. one\n   - two\n\n```py\nx = 1\n  y\n```\n\n> q\n\n| a | b |\n|---|---|\n| 1 | **2** |\n\n[t](http://u)")
+    assert b.len() == 8
+    assert b[0].part is .Words { pieces, .. } && pieces == [Piece { text: "Hi", ink: .Bold }]
+    assert b[1].part is .Words { pieces, .. } && pieces.len() == 5 && pieces[1].ink == .Bold && pieces[3] == Piece { text: "code", ink: .Code }
+    assert b[2].marker == "1." && b[2].depth == 1 && b[3].marker == "\u{2022}" && b[3].depth == 2
+    assert b[4].part is .Code(c) && c == "x = 1\n  y" && b[4].depth == 0 && b[4].lang == "py" && b[1].lang == ""
+    assert b[5].quoted && !b[6].quoted
+    assert b[6].part is .Table(rows) && rows.len() == 2 && rows[1][1] == [Piece { text: "2", ink: .Bold }]
+    assert b[7].part is .Words { pieces, .. } && pieces[0].ink == .Link && pieces[1].text == " (http://u)"
+    assert read_markdown("**a**\nb")[0].part is .Words { pieces, .. } && pieces[1].text == "\nb"
+    // A reply is parsed while half of it has arrived.
+    assert read_markdown("a **b\n\n```\nx").len() == 2
+}
+
+test "lines wrap at spaces, keep punctuation with its word and cut long words" {
+    let lines = wrap_pieces([Piece { text: "aa ", ink: .Plain }, Piece { text: "bb", ink: .Bold }, Piece { text: ", c\u{e9}", ink: .Plain }], 5.0) { _c, _i => 1.0 }
+    assert lines.len() == 3 && lines[0][0].text == "aa " && lines[1].len() == 2 && lines[1][0].text == "bb" && lines[1][1].text == ", " && lines[2][0].text == "c\u{e9}"
+    let cut = wrap_pieces([Piece { text: "abcdefg", ink: .Code }], 3.0) { _c, _i => 1.0 }
+    assert cut.len() == 3 && cut[0][0].text == "abc" && cut[2][0].text == "g"
+}
+
+test "a failed model list keeps its notice until a refresh, and settings reset" {
+    let jobs = std.sync.Channel.new<Job>(4)
+    let stops = std.sync.Channel.new<bool>(1)
+    let events = std.sync.Channel.unbounded<Event>()
+    let cmds = ui.Cmds.new<Msg>()
+    let assert .Some(s) = State.new(Loaded { settings: Settings { system: "Be brief" }, chats: [], notice: "" }, 7)
+    s.apply(.Failed("down"))
+    on(mut s, .NewChat, mut cmds, jobs, stops, events)
+    assert s.relist && s.notice == "down"
+    on(mut s, .Refresh, mut cmds, jobs, stops, events)
+    s.apply(.Models([Model { name: "m" }]))
+    assert !s.relist && s.notice.is_empty()
+    s.options[2] = "40"
+    s.extra = "{}"
+    on(mut s, .ResetSettings, mut cmds, jobs, stops, events)
+    assert s.options[2].is_empty() && s.extra.is_empty() && s.system.is_empty()
+    assert is_number(" 4096 ") && !is_number("forty") && !is_number("")
+    jobs.release()
+    stops.release()
+    events.release()
+}
+
+test "files are read by content, and unusable ones are refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("a.txt", "h\u{e9}")?
+        std.sys.Fs.write("p.txt", [0x89, 0x50, 0x4E, 0x47, 1])?
+        std.sys.Fs.write("b.bin", [0xFE, 0xFF, 0])?
+        std.sys.Fs.write("n.txt", [65, 0])?
+        std.sys.Fs.write("big.txt", Vec.filled(262_145, 65))?
+        assert read_file("a.txt")? == File { name: "a.txt", data: "h\u{e9}" }
+        assert read_file("p.txt")? == File { name: "p.txt", data: "iVBORwE=", image: true }
+        for bad in ["b.bin", "n.txt", "big.txt", "gone.txt"] { assert (try read_file(bad)) is .Err(_) }
+    }
+    assert file_name("C:\\x\\y z.md") == "y z.md" && file_name("a") == "a"
+}
+
+test "attached files reach the request, and images only models that see" {
+    let turns: Vec<Turn> = [Turn { user: true, text: "sum", files: [File { name: "a.csv", data: "1,2" }, File { name: "p.png", data: "iVBO", image: true }] }, Turn { user: true, files: [File { name: "b", data: "x" }] }]
+    let body = std.json.Value.parse(chat_body(Model { name: "m", sees: true }, "", turns, .Auto, blanks(), "")?)?
+    let list = body.get("messages")?
+    assert list.len() == 2 && list.at(0)?.encode() == "{\"role\":\"user\",\"content\":\"--- a.csv ---\\n1,2\\n--- end of a.csv ---\\n\\nsum\",\"images\":[\"iVBO\"]}"
+    assert !chat_body(Model { name: "m" }, "", turns, .Auto, blanks(), "")?.contains("images")
+    assert std.json.decode<Vec<Turn>>(std.json.encode(turns))? == turns
+    // Chats saved before files existed still open.
+    assert std.json.decode<Vec<Turn>>("[{\"user\":true,\"text\":\"q\"}]")?[0].files.is_empty()
+}
+
+test "a message takes its files with it, unless the model can't use them" {
+    let jobs = std.sync.Channel.new<Job>(4)
+    let stops = std.sync.Channel.new<bool>(1)
+    let events = std.sync.Channel.unbounded<Event>()
+    let cmds = ui.Cmds.new<Msg>()
+    let assert .Some(s) = State.new(Loaded { settings: Settings {}, chats: [], notice: "" }, 7)
+    s.apply(.Models([Model { name: "blind" }, Model { name: "m", sees: true }]))
+    s.files = [File { name: "a.txt", data: "a" }, File { name: "p.png", data: "iVBO", image: true }]
+    on(mut s, .Send, mut cmds, jobs, stops, events)
+    assert s.turns.is_empty() && s.files.len() == 2 && s.notice.contains("p.png")
+    on(mut s, .Pick(1), mut cmds, jobs, stops, events)
+    on(mut s, .Detach(0), mut cmds, jobs, stops, events)
+    on(mut s, .Send, mut cmds, jobs, stops, events)
+    assert s.busy && s.files.is_empty() && s.turns[0].files.len() == 1 && s.chats[0].title() == "p.png"
+    jobs.release()
+    stops.release()
+    events.release()
+}
+
+test "data from before the rename moves over without replacing anything" {
+    provide { std.sys.MemFs } {
+        assert adopt("old", "new") == ""
+        let chats = [Chat { id: 5, turns: [Turn { user: true, text: "five" }] }]
+        save("old", Settings { model: "m" }, chats, [5])?
+        assert adopt("old", "new") == ""
+        let first = load("new")
+        assert first.settings.model == "m" && first.chats.len() == 1 && !std.sys.Fs.exists("old/chats/5.json")?
+        // An old copy of the app saves once more.
+        save("old", Settings { model: "late" }, [Chat { id: 5, turns: [] }, Chat { id: 6, turns: [Turn { user: true, text: "six" }] }], [5, 6])?
+        assert adopt("old", "new") == ""
+        let next = load("new")
+        assert next.settings.model == "m" && next.chats.len() == 2 && next.chats[0].turns[0].text == "five" && std.sys.Fs.exists("old/chats/5.json")?
+    }
+}
+
+test "the built-in mascot decodes" {
+    assert mascot_image() is .Some(m) && m.w == 384 && m.h == 384 && m.pixels.len() == 589_824 && m.pixels[3] == 0
+}
+
+test "names, pins and folders are searched, survive a restart and leave chat files alone" {
+    let jobs = std.sync.Channel.new<Job>(4)
+    let stops = std.sync.Channel.new<bool>(1)
+    let events = std.sync.Channel.unbounded<Event>()
+    defer jobs.release()
+    defer stops.release()
+    defer events.release()
+    let cmds = ui.Cmds.new<Msg>()
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("d/chats")?
+        std.sys.Fs.write_atomic("d/chats/1.json", "[{\"user\":true,\"text\":\"Docker size\"}]")?
+        std.sys.Fs.write_atomic("d/chats/2.json", "[{\"user\":true,\"text\":\"q\"},{\"user\":false,\"text\":\"Use an INDEX\"}]")?
+        // Settings from before these existed.
+        std.sys.Fs.write_atomic("d/settings.json", "{\"model\":\"m\"}")?
+        let assert .Some(s) = State.new(load("d"), 9)
+        assert s.server == SERVER && s.presets.len() == 3 && !s.light && s.chats[0].title() == "Docker size"
+        on(mut s, .StartRename(1), mut cmds, jobs, stops, events)
+        on(mut s, .RenameText(" Images "), mut cmds, jobs, stops, events)
+        on(mut s, .SaveRename, mut cmds, jobs, stops, events)
+        on(mut s, .Pin(2), mut cmds, jobs, stops, events)
+        on(mut s, .FolderText("Work"), mut cmds, jobs, stops, events)
+        on(mut s, .AddFolder(1), mut cmds, jobs, stops, events)
+        on(mut s, .FolderMenu("Work"), mut cmds, jobs, stops, events)
+        on(mut s, .FolderText("Job"), mut cmds, jobs, stops, events)
+        on(mut s, .SaveFolder, mut cmds, jobs, stops, events)
+        on(mut s, .Query("index"), mut cmds, jobs, stops, events)
+        assert s.found == [2]
+        on(mut s, .Query("IMAGES"), mut cmds, jobs, stops, events)
+        assert s.found == [1] && s.dirty
+        save("d", s.saved_settings(), s.chats, [1])?
+        let back = load("d")
+        assert back.chats[0].name == "Images" && back.chats[0].folder == "Job" && back.chats[1].pinned && back.settings.folders == ["Job"]
+        assert std.json.decode<Vec<Turn>>(std.sys.Fs.read_text("d/chats/1.json")?)?.len() == 1
+        on(mut s, .FolderMenu("Job"), mut cmds, jobs, stops, events)
+        on(mut s, .DropFolder, mut cmds, jobs, stops, events)
+        assert s.folders.is_empty() && s.chats.len() == 2 && s.chats[0].folder == ""
+        assert s.chats[1].markdown() == "# q\n\n## q\n\nUse an INDEX\n"
+        assert load("empty").first && !load("d").first
+    }
+}
+
+test "two models answer in turn, and a message can be asked again or edited" {
+    let jobs = std.sync.Channel.new<Job>(4)
+    let stops = std.sync.Channel.new<bool>(1)
+    let events = std.sync.Channel.unbounded<Event>()
+    defer jobs.release()
+    defer stops.release()
+    defer events.release()
+    let cmds = ui.Cmds.new<Msg>()
+    let assert .Some(s) = State.new(Loaded { settings: Settings {}, chats: [], notice: "" }, 7)
+    s.apply(.Models([Model { name: "a" }, Model { name: "b" }, Model { name: "c" }]))
+    on(mut s, .ToggleCompare, mut cmds, jobs, stops, events)
+    on(mut s, .PickOther(2), mut cmds, jobs, stops, events)
+    s.draft = ui.SharedDocument.new(ui.key("draft-doc"), "hi", ui.doc.HistoryLimit {}, 1) ?? s.draft
+    on(mut s, .Send, mut cmds, jobs, stops, events)
+    assert s.turns.len() == 3 && s.turns[1].model == "a" && s.turns[2].model == "c" && s.turns[2].side && jobs.len() == 1
+    let _ = events.send(.Delta { text: "A", think: "" })
+    let _ = events.send(.Done("n"))
+    on(mut s, .Poll, mut cmds, jobs, stops, events)
+    assert s.busy && s.chatting && jobs.len() == 2
+    let _ = events.send(.Delta { text: "C", think: "" })
+    let _ = events.send(.Done("n"))
+    on(mut s, .Poll, mut cmds, jobs, stops, events)
+    assert !s.busy && s.turns[1].text == "A" && s.turns[2].text == "C"
+    let (_, limit) = s.context()
+    assert limit == 4096
+    // The side reply is never sent back to a model.
+    assert !chat_body(Model { name: "a" }, "", s.turns, .Auto, blanks(), "")?.contains("\"C\"")
+    while jobs.try_recv() is .Ok(_) {}
+    // Stopping the first reply calls off the second.
+    on(mut s, .Regenerate, mut cmds, jobs, stops, events)
+    assert s.turns.len() == 3 && s.turns[1].text == ""
+    on(mut s, .Stop, mut cmds, jobs, stops, events)
+    let _ = events.send(.Done("Stopped"))
+    on(mut s, .Poll, mut cmds, jobs, stops, events)
+    assert !s.busy && jobs.len() == 1 && s.turns[2].note == "Stopped"
+    on(mut s, .ToggleCompare, mut cmds, jobs, stops, events)
+    on(mut s, .Edit(0), mut cmds, jobs, stops, events)
+    s.edit = ui.SharedDocument.new(ui.key("edit-doc"), "yo", ui.doc.HistoryLimit {}, 1) ?? s.edit
+    on(mut s, .SaveEdit, mut cmds, jobs, stops, events)
+    assert s.turns.len() == 2 && s.turns[0].text == "yo" && s.editing is .None && s.busy
+}
+
+test "server addresses are checked, and only this computer counts as local" {
+    assert server_url(" 192.168.1.5:11434/ ") == .Some("http://192.168.1.5:11434") && server_url(SERVER) == .Some(SERVER)
+    for bad in ["", "http://", "https://a", "http://a/b", "a b", "http://127.0.0.1@evil"] { assert server_url(bad) is .None }
+    assert server_url("localhost:11434") == .Some("http://127.0.0.1:11434") && is_local(SERVER) && is_local("localhost") && is_local("http://[::1]:1") && !is_local("http://127.0.0.1.evil.com") && !is_local("10.0.0.2")
+}
+
+test "a download reports its progress and refreshes the model list" {
+    let jobs = std.sync.Channel.new<Job>(4)
+    let stops = std.sync.Channel.new<bool>(1)
+    let events = std.sync.Channel.unbounded<Event>()
+    defer jobs.release()
+    defer stops.release()
+    defer events.release()
+    let cmds = ui.Cmds.new<Msg>()
+    let assert .Some(s) = State.new(Loaded { settings: Settings {}, chats: [], notice: "" }, 7)
+    on(mut s, .PullName(" x:1 "), mut cmds, jobs, stops, events)
+    on(mut s, .Pull, mut cmds, jobs, stops, events)
+    assert s.pulling && s.pull == .Some((SERVER, "x:1"))
+    let _ = events.send(parse_pull(std.bytes.of_str("{\"status\":\"pulling ab\",\"total\":100,\"completed\":40}")))
+    let _ = events.send(parse_pull(std.bytes.of_str("{\"status\":\"pulling cd\",\"total\":5,\"completed\":5}")))
+    on(mut s, .Poll, mut cmds, jobs, stops, events)
+    assert s.pull_done == 40 && s.pull_total == 100 && jobs.len() == 0
+    let _ = events.send(parse_pull(std.bytes.of_str("{\"status\":\"success\"}")))
+    on(mut s, .Poll, mut cmds, jobs, stops, events)
+    assert !s.pulling && s.pull_status == "x:1 is ready" && jobs.len() == 1
+    s.apply(parse_pull(std.bytes.of_str("{\"error\":\"no such model\"}")))
+    assert s.pull_status == "no such model"
+}

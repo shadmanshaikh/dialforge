@@ -1,0 +1,54 @@
+/// Reads files the user attaches: text goes into the message, images go to models that can see.
+namespace dialforge
+
+// shortcut: a file is sent whole, split or search it when models need files past this
+const MAX_TEXT: u64 = 262_144
+const MAX_IMAGE: u64 = 20_971_520
+
+@derive(Eq, std.Json)
+pub struct File {
+    pub name: str
+    /// The text itself, or an image's bytes as base64.
+    pub data: str
+    pub image: bool = false
+}
+
+pub struct BadFile { pub why: str }
+
+pub fn file_name(path: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let at = bytes.len()
+    while at > 0 && bytes[at - 1] != '/' && bytes[at - 1] != '\\' { at -= 1 }
+    path[at..bytes.len()].clone()
+}
+
+priv fn starts(data: [u8], magic: [u8]) -> bool { data.len() >= magic.len() && std.bytes.eq(data[0..magic.len()], magic) }
+
+/// The image formats Ollama reads, told by their first bytes.
+priv fn is_image(data: [u8]) -> bool {
+    starts(data, [0x89, 0x50, 0x4E, 0x47]) || starts(data, [0xFF, 0xD8, 0xFF])
+}
+
+pub fn read_file(path: str) -> File needs { std.sys.Fs } fails { BadFile } {
+    let name = file_name(path)
+    let raw = std.sys.Fs.read_regular_bounded(path, MAX_IMAGE) catch { e => fail BadFile { why: if e.kind == .Invalid { "$name is over 20 MB" } else { "$name could not be read" } } }
+    let data: [u8] = raw
+    if is_image(data) { return File { name, data: std.enc.base64_str(data, .Standard), image: true } }
+    let text = std.text.from_utf8(data.to_vec()) catch { _ => fail BadFile { why: "$name is not plain text, PNG or JPEG" } }
+    if text.contains("\0") { fail BadFile { why: "$name is not plain text, PNG or JPEG" } }
+    if data.len() > MAX_TEXT { fail BadFile { why: "$name is over the 256 KB limit for text files" } }
+    File { name, data: text }
+}
+
+/// What the model reads for a turn: its text files, each between markers, then the message.
+pub fn Turn.prompt(t: Turn) -> str {
+    let out = ""
+    for f in t.files { if !f.image { out.push("--- ${f.name} ---\n${f.data}\n--- end of ${f.name} ---\n\n") } }
+    out.push(t.text)
+    out
+}
+
+pub fn File.size(f: File) -> str {
+    let n = if f.image { f.data.len() * 3 / 4 } else { f.data.len() }
+    if n > 1_048_576 { "${n / 1_048_576}.${n % 1_048_576 * 10 / 1_048_576} MB" } else { "${std.num.max(1, (n + 512) / 1024)} KB" }
+}

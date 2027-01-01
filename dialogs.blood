@@ -1,0 +1,116 @@
+/// The windows that open over the chat: export, shortcuts, a problem report, model downloads and first-run setup.
+namespace dialforge
+
+fn draw_dialog(p: Palette, s: State, d: Dialog, mut v: ui.View<Msg>) {
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.55)), pad: ui.Insets.all(16.0) })
+    let card = v.style(ui.Style { bg: .Some(rgb(p.panel)), border: .Some(rgb(p.line)), border_w: 1.0, radius: 16.0, pad: ui.Insets.all(20.0) })
+    let width = std.f32.min(if d == .Export { 640.0 } else { 480.0 }, v.width() - 32.0)
+    v.col("dialog", ui.Box { h: .Fill, align: .Center, justify: .Center, style: veil }) { mut v =>
+        // A full-window layer hides the window's own shortcuts, so each one needs its own Esc.
+        v.key(.Escape, ui.Mods {}, .Close)
+        v.col("card", ui.Box { w: .Fixed(width), gap: 14.0, style: card }) { mut v =>
+            let title = match d { .Export => "Export chat", .Keys => "Keyboard shortcuts", .Report => "Report a problem", .Download => "Download a model", .Setup => "Set up DialForge" }
+            let head = v.style(words(p.text, 18.0, ui.FACE_SEMIBOLD))
+            v.row("top", ui.Box { align: .Center }) { mut v =>
+                v.text("title", title, head)
+                v.describe_heading()
+                v.space()
+                icon_button(p, mut v, "close", ICON_CLOSE, "Close", 36.0, p.panel, p.text, .Close)
+            }
+            match d {
+                .Export => draw_export(p, s, mut v)
+                .Keys => draw_keys(p, mut v)
+                .Report => draw_report(p, s, mut v)
+                .Download => draw_download(p, s, width - 42.0, mut v)
+                .Setup => draw_setup(p, mut v)
+            }
+        }
+        v.describe_dialog()
+    }
+}
+
+fn draw_export(p: Palette, s: State, mut v: ui.View<Msg>) {
+    let text = if s.chat is .Some(id) && s.find(id) is .Some(i) { s.chats[i].markdown() } else { "" }
+    let box = v.style(ui.Style { bg: .Some(rgb(p.bg)), radius: 10.0, pad: ui.Insets.all(14.0) })
+    let mono = v.style(ui.Style { color: .Some(rgb(p.text)), font: spaced(12.0, ui.FACE_MONO, 1.5) })
+    v.scroll("preview", ui.Box { h: .Fixed(std.f32.min(320.0, v.height() - 220.0)), style: box }) { mut v => v.text("text", text, mono) }
+    v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+        push_button(p, mut v, "save", "", "Save as .md", p.accent, p.on_accent, .SaveExport)
+        push_button(p, mut v, "copy", "", if s.copied_all { "Copied" } else { "Copy" }, p.soft, p.text, .CopyExport)
+    }
+}
+
+fn draw_keys(p: Palette, mut v: ui.View<Msg>) {
+    let name = v.style(words(p.text, 14.0, ui.FACE_REGULAR))
+    let keys = v.style(words(p.muted, 13.0, ui.FACE_MONO))
+    let rows: [(str, str); 7] = [
+        ("Search chats", "Ctrl+K"), ("New chat", "Ctrl+Shift+O"), ("Show or hide chats", "Ctrl+B"), ("Show shortcuts", "Ctrl+/"),
+        ("Close a menu or dialog", "Esc"), ("Send message", "Enter"), ("New line", "Shift+Enter"),
+    ]
+    v.col("list", ui.Box { gap: 10.0 }) { mut v =>
+        for i in 0..rows.len() {
+            v.row_ix(i, ui.Box { align: .Center }) { mut v =>
+                v.text("name", rows[i].0, name)
+                v.space()
+                v.text("keys", rows[i].1, keys)
+            }
+        }
+    }
+}
+
+fn draw_report(p: Palette, s: State, mut v: ui.View<Msg>) {
+    let ask = v.style(words(p.text, 14.0, ui.FACE_MEDIUM))
+    let quiet = v.style(words(p.muted, 13.0, ui.FACE_REGULAR))
+    v.text("ask", "What happened?", ask)
+    let st = input_style(p, mut v, "report", s.report.is_empty(), p.edge)
+    v.editor("report", "What you did, and what went wrong", s.report, s.report_pane, ui.EditorSpec { h: .Fixed(110.0), style: st }) { move c => .Report(move c) }
+    v.text("note", "Nothing is sent. The copied report adds the app version, model and server address, not your chats.", quiet)
+    push_button(p, mut v, "copy", "", if s.copied_all { "Copied" } else { "Copy report" }, p.accent, p.on_accent, .CopyReport)
+}
+
+fn draw_download(p: Palette, s: State, width: f32, mut v: ui.View<Msg>) {
+    let quiet = v.style(words(p.muted, 13.0, ui.FACE_REGULAR))
+    let names: [str; 3] = ["llama3.2:3b", "qwen3:8b", "mistral:7b"]
+    v.row("ask", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        name_field(p, mut v, "name", "Model name, such as mistral:7b", s.pull_name, .Pull) { move t => .PullName(move t) }
+        if s.pulling { push_button(p, mut v, "stop", "", "Cancel", p.soft, p.text, .CancelPull) } else { push_button(p, mut v, "go", "", "Download", p.accent, p.on_accent, .Pull) }
+    }
+    if !s.pulling { draw_chips(p, mut v, "ideas", names, .None, width) { i => .PullName(names[i].clone()) } }
+    if s.pulling || !s.pull_status.is_empty() {
+        let share = if s.pull_total == 0 { 0.0 } else { (s.pull_done.to_f64() / s.pull_total.to_f64()).to_f32() }
+        let say = if !s.pulling { s.pull_status.clone() } else if s.pull_total == 0 { "Starting the download of ${s.pull_name}" } else { "Downloading ${s.pull_name}, ${(share * 100.0).to_u64()}%" }
+        v.text("status", say, quiet)
+        v.describe_live_polite()
+        if s.pulling {
+            let track = v.style(ui.Style { bg: .Some(rgb(p.line)), radius: 3.0 })
+            let fill = v.style(ui.Style { bg: .Some(rgb(p.accent)), radius: 3.0 })
+            v.row("track", ui.Box { h: .Fixed(6.0), style: track }) { mut v => v.rect("fill", ui.Box { w: .Fixed(width * share), h: .Fixed(6.0), style: fill }) }
+            v.describe_range(share * 100.0, 0.0, 100.0)
+            v.text("note", "You can close this and keep chatting.", quiet)
+        }
+    }
+}
+
+fn draw_setup(p: Palette, mut v: ui.View<Msg>) {
+    let strong = v.style(words(p.text, 14.0, ui.FACE_SEMIBOLD))
+    let quiet = v.style(words(p.muted, 13.0, ui.FACE_REGULAR))
+    let mark = v.style(words(p.accent, 20.0, ui.FACE_SEMIBOLD))
+    v.text("intro", "Three steps to your first chat.", quiet)
+    let steps: [(str, str); 3] = [
+        ("Install Ollama", "It runs the models on your computer."),
+        ("Start Ollama", "Open the app, or run ollama serve in a terminal."),
+        ("Download a model", "Pick a small one first, such as llama3.2:3b."),
+    ]
+    for i in 0..steps.len() {
+        v.row_ix(i, ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            v.text_box("mark", "${i + 1}", .Fixed(14.0), .Hug, mark)
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("name", steps[i].0, strong)
+                v.text("about", steps[i].1, quiet)
+            }
+            if i == 0 { push_button(p, mut v, "get", "", "Get Ollama", p.soft, p.text, .GetOllama) }
+            if i == 2 { push_button(p, mut v, "get", "", "Download", p.soft, p.text, .Open(.Download)) }
+        }
+    }
+    push_button(p, mut v, "start", "", "Start chatting", p.accent, p.on_accent, .Close)
+}

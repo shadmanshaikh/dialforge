@@ -1,0 +1,265 @@
+/// Talks to Ollama's native HTTP API: lists models and streams chat replies.
+namespace dialforge
+
+/// Where Ollama listens unless the user says otherwise.
+pub const SERVER: str = "http://127.0.0.1:11434"
+
+pub struct Model {
+    pub name: str
+    pub detail: str = ""
+    pub thinks: bool = false
+    pub sees: bool = false
+}
+
+pub enum Job {
+    /// Each job starts with the server's address.
+    ListModels(str)
+    Chat(str, str)
+}
+
+pub enum Event {
+    Models(Vec<Model>)
+    Delta { text: str, think: str }
+    Done(str)
+    Failed(str)
+    /// A model download's step, and how much of its current part has arrived.
+    Pulling { status: str, done: u64, total: u64 }
+    Pulled
+    PullFailed(str)
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Think { Auto, On, Off }
+
+@derive(Eq, std.Json)
+pub struct Turn {
+    pub user: bool
+    pub text: str = ""
+    pub think: str = ""
+    pub note: str = ""
+    pub failed: bool = false
+    /// The model that replied.
+    pub model: str = ""
+    /// The second of two replies to one message, shown beside the first. The model never reads it back.
+    pub side: bool = false
+    @std.Json(omit_empty: true)
+    pub files: Vec<File>  = []
+}
+
+/// Ollama option names, in the order the settings panel shows them.
+pub const OPTION_KEYS: [str; 8] = [
+    "temperature", "top_p", "top_k", "min_p", "repeat_penalty", "seed", "num_ctx", "num_predict",
+]
+
+pub struct BadSetting { pub why: str }
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    let .Some(x) = v.get_view(key) else { return "" }
+    x.as_str() ?? ""
+}
+
+priv fn u64_at(v: std.json.Value, key: str) -> u64 {
+    let .Some(x) = v.get_view(key) else { return 0 }
+    x.as_u64() ?? 0
+}
+
+/// Whether Ollama would accept `raw` as a number.
+pub fn is_number(raw: str) -> bool {
+    let v = std.json.Value.parse(raw.trim()) catch { _ => return false }
+    v.is_number()
+}
+
+/// The address in the form requests use, or nothing if it can't be one.
+// shortcut: http only, add TLS when someone needs an https server
+pub fn server_url(raw: str) -> Option<str> {
+    let t = raw.trim().clone()
+    if !t.contains("://") { t = "http://$t" }
+    while t.ends_with("/") { t = t[0..t.len() - 1].clone() }
+    if !t.starts_with("http://") { return .None }
+    let host = t[7..t.len()].clone()
+    if host.is_empty() || host.contains("/") || host.contains(" ") || host.contains("@") || host.contains("?") || host.contains("#") { return .None }
+    // The app's connections take number addresses only, so this name is turned into one here.
+    if host == "localhost" || host.starts_with("localhost:") { return .Some("http://127.0.0.1${host[9..host.len()]}") }
+    .Some(t)
+}
+
+/// Whether chats stay on this computer.
+pub fn is_local(server: str) -> bool {
+    let .Some(url) = server_url(server) else { return false }
+    for host in ["127.0.0.1", "[::1]"] { if url == "http://$host" || url.starts_with("http://$host:") { return true } }
+    false
+}
+
+/// Builds the `/api/chat` body. Blank options are left out so the model's own defaults apply.
+pub fn chat_body(model: Model, system: str, turns: [Turn], think: Think, options: [str], extra: str) -> str fails { BadSetting } {
+    let out = "{\"model\":"
+    out.push(std.json.encode(model.name))
+    out.push(",\"stream\":true")
+    // Ollama rejects `think` for models that cannot think.
+    if model.thinks && think != .Auto { out.push(if think == .On { ",\"think\":true" } else { ",\"think\":false" }) }
+    out.push(",\"messages\":[")
+    let first = true
+    if !system.trim().is_empty() {
+        out.push("{\"role\":\"system\",\"content\":")
+        out.push(std.json.encode(system))
+        out.push("}")
+        first = false
+    }
+    for t in turns {
+        if t.failed || t.side || (t.text.is_empty() && t.files.is_empty()) { continue }
+        if !first { out.push(",") }
+        first = false
+        out.push(if t.user { "{\"role\":\"user\",\"content\":" } else { "{\"role\":\"assistant\",\"content\":" })
+        out.push(std.json.encode(t.prompt()))
+        // Left out for models that cannot see, such as after switching model mid-chat.
+        let images: Vec<str> = []
+        if model.sees { for f in t.files { if f.image { images.push(f.data.clone()) } } }
+        if !images.is_empty() {
+            out.push(",\"images\":")
+            out.push(std.json.encode(images))
+        }
+        out.push("}")
+    }
+    out.push("],\"options\":{")
+    first = true
+    for i in 0..options.len() {
+        let raw = options[i].trim()
+        if raw.is_empty() { continue }
+        if !is_number(raw) { fail BadSetting { why: "${OPTION_KEYS[i]} is not a number: $raw" } }
+        if !first { out.push(",") }
+        first = false
+        out.push("\"${OPTION_KEYS[i]}\":$raw")
+    }
+    if !extra.trim().is_empty() {
+        let bad = "Other options must be a JSON object, such as {\"num_gpu\": 20}"
+        let obj = std.json.Value.parse(extra) catch { _ => fail BadSetting { why: bad } }
+        if !obj.is_object() { fail BadSetting { why: bad } }
+        if obj.len() > 0 {
+            if !first { out.push(",") }
+            let text = obj.encode()
+            out.push(text[1..text.len() - 1])
+        }
+    }
+    out.push("}}")
+    out
+}
+
+/// Turns one line of Ollama's reply stream into an event.
+pub fn parse_line(line: [u8]) -> Event {
+    let v = std.json.Value.parse_bytes(line) catch { _ => return .Failed("Ollama sent a reply that is not JSON") }
+    let err = text_at(v, "error")
+    if !err.is_empty() { return .Failed(err) }
+    if v.get_view("done") is .Some(d) && d.as_bool() == .Some(true) {
+        let tokens = u64_at(v, "eval_count")
+        let ns = u64_at(v, "eval_duration")
+        if ns == 0 { return .Done("") }
+        let tenths = tokens * 10_000_000_000 / ns
+        return .Done("$tokens tokens, ${tenths / 10}.${tenths % 10} tokens/s")
+    }
+    let .Some(m) = v.get_view("message") else { return .Delta { text: "", think: "" } }
+    .Delta { text: text_at(m, "content"), think: text_at(m, "thinking") }
+}
+
+pub fn parse_models(body: str) -> Vec<Model> fails { std.json.Bad } {
+    let v = std.json.Value.parse(body)?
+    let out: Vec<Model> = []
+    let .Some(list) = v.get_view("models") else { return out }
+    for i in 0..list.len() {
+        let .Some(m) = list.at_view(i) else { continue }
+        let caps: str = ""
+        if m.get_view("capabilities") is .Some(c) { caps = c.encode() }
+        // Embedding-only models cannot chat.
+        if !caps.is_empty() && !caps.contains("\"completion\"") { continue }
+        let detail = ""
+        if m.get_view("details") is .Some(d) {
+            detail = "${text_at(d, "parameter_size")}, ${text_at(d, "quantization_level")}"
+        }
+        out.push(Model { name: text_at(m, "name"), detail, thinks: caps.contains("\"thinking\""), sees: caps.contains("\"vision\"") })
+    }
+    out
+}
+
+/// Turns one line of a download's progress into an event.
+pub fn parse_pull(line: [u8]) -> Event {
+    let v = std.json.Value.parse_bytes(line) catch { _ => return .PullFailed("Ollama sent a reply that is not JSON") }
+    let err = text_at(v, "error")
+    if !err.is_empty() { return .PullFailed(err) }
+    let status = text_at(v, "status")
+    if status == "success" { return .Pulled }
+    .Pulling { status, done: u64_at(v, "completed"), total: u64_at(v, "total") }
+}
+
+/// Posts `body` and sends each line of the reply as an event, up to the one that ends it, which is returned.
+priv fn stream(url: str, body: str, parse: [u8] -> Event, events: std.sync.Channel<Event>) -> Event
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { http.ClientError } {
+    let req = http.ClientRequest {
+        method: .Post, url: url.clone(), body: .Json { data: body.clone() }
+        // No header or idle limit: loading a large model can take minutes. Stop cancels.
+        timeout: http.ClientTimeout { connect_ms: 5_000, headers_ms: 0, total_ms: 0, idle_ms: 0 }
+    }
+    let s = http.HttpStream.open(req, http.StreamConfig { allow_http: true, allow_private_ips: true })?
+    defer http.HttpStream.close(move s)
+    let line: Vec<u8> = []
+    while s.next_chunk()? is .Some(chunk) {
+        for b in chunk {
+            if b != '\n' { line.push(b); continue }
+            let e = parse(line)
+            line.clear()
+            if !(e is .Delta { .. }) && !(e is .Pulling { .. }) { return e }
+            let _ = events.send(move e)
+        }
+    }
+    // Error replies may end without a newline.
+    if line.len() > 0 { parse(line) } else { .Failed("Ollama closed the connection early") }
+}
+
+pub fn list_models(server: str) -> Event needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(at) = server_url(server) else { return .Failed("The Ollama server address should look like $SERVER") }
+    let config = http.StreamConfig { allow_http: true, allow_private_ips: true }
+    let body = http.get_text(http.ClientRequest.get("$at/api/tags"), config) catch {
+        _ => return .Failed("Can't reach Ollama at $at. Start Ollama, then refresh.")
+    }
+    try { .Models(parse_models(body)?) } catch { _ => .Failed("Ollama sent a model list that is not JSON") }
+}
+
+/// Runs jobs until `jobs` closes. Every job ends with exactly one Models, Done or Failed event.
+/// A message on `stops`, or closing it, ends the running chat.
+pub fn worker(jobs: std.sync.Channel<Job>, stops: std.sync.Channel<bool>, events: std.sync.Channel<Event>)
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        let job = jobs.recv() catch { _ => return }
+        let last: Event = match move job {
+            .ListModels(server) => list_models(server)
+            .Chat(server, body) => {
+                // A stop pressed as the previous reply ended must not end this one.
+                while stops.try_recv() is .Ok(_) {}
+                race {
+                    { stream("$server/api/chat", body, { l => parse_line(l) }, events) catch { e => .Failed(e.describe()) } },
+                    { let _ = stops.recv() catch { _ => true }; Event.Done("Stopped") },
+                }
+            }
+        }
+        let _ = events.send(move last)
+    }
+}
+
+/// Downloads models until `pulls` closes, apart from `worker` so that chats go on meanwhile.
+/// Each message is a server and a model name. Every one ends with exactly one Pulled or PullFailed event.
+pub fn puller(pulls: std.sync.Channel<(str, str)>, cancels: std.sync.Channel<bool>, events: std.sync.Channel<Event>)
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        let (server, name) = pulls.recv() catch { _ => return }
+        while cancels.try_recv() is .Ok(_) {}
+        let body = "{\"model\":${std.json.encode(name)},\"stream\":true}"
+        let last: Event = race {
+            { stream("$server/api/pull", body, { l => parse_pull(l) }, events) catch { e => .PullFailed(e.describe()) } },
+            { let _ = cancels.recv() catch { _ => true }; Event.PullFailed("Download cancelled") },
+        }
+        let _ = events.send(match move last {
+            // How a dropped connection is reported.
+            .Failed(why) => .PullFailed(move why)
+            e => move e
+        })
+    }
+}
