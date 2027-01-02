@@ -8,3 +8,4 @@
 *.obj
 /dialforge
 !/DialForge.exe
+/promo/
