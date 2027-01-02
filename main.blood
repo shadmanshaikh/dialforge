@@ -92,7 +92,7 @@ const ICON_UP: str = "\u{E015}"
 const ICON_DONE: str = "\u{E016}"
 const ICON_SEND: str = "\u{E017}"
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.2.1"
 /// The GitHub project that problem reports go to, such as "acme/dialforge". Empty copies the report instead.
 const REPO: str = ""
 

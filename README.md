@@ -18,7 +18,7 @@
 DialForge is a native Windows chat window for models running in Ollama. Ollama downloads and runs the models. DialForge gives you saved chats, side-by-side model comparison, and a switch that decides whether a model thinks before it answers.
 
 > [!NOTE]
-> DialForge is an early version (0.2.0), and its interface is still changing.
+> DialForge is an early version (0.2.1), and its interface is still changing.
 
 ## Features
 
