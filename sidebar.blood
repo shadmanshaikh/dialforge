@@ -24,7 +24,7 @@ fn draw_sidebar(p: Palette, s: State, narrow: bool, mut v: ui.View<Msg>) {
                 draw_search(p, s, mut v)
                 v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v => draw_sections(p, s, mut v) }
                 if s.gone is .Some(_) {
-                    let card = v.style(ui.Style { bg: .Some(rgb(p.raised)), radius: 8.0, pad: ui.Insets { left: 10.0, top: 6.0, right: 6.0, bottom: 6.0 } })
+                    let card = v.style(ui.Style { bg: .Some(rgb(p.raised)), radius: 8.0, pad: ui.Insets { left: 10.0, top: 6.0, right: 6.0, bottom: 6.0 }, ..fade_in_out() })
                     let say = v.style(words(p.text, 13.0, REGULAR))
                     v.row("gone", ui.Box { align: .Center, style: card }) { mut v =>
                         v.text("text", "Chat deleted", say)
@@ -69,7 +69,8 @@ fn draw_search(p: Palette, s: State, mut v: ui.View<Msg>) {
         let field = v.style(ui.Style { border: .None, border_w: 0.0, radius: 6.0, pad: ui.Insets.xy(4.0, 0.0), ..input_style(p, mut v, "search", s.query.is_empty(), p.bg) })
         v.field("search", "Search chats", s.query, ui.FieldSpec { h: .Fixed(30.0), style: field }) { move t => .Query(move t) }
         v.describe_label("Search chats")
-        v.on_key(.Escape, ui.Mods {}, .Query(""))
+        // With nothing to clear, Esc is left to close the drawer.
+        if !s.query.is_empty() { v.on_key(.Escape, ui.Mods {}, .Query("")) }
     }
 }
 
@@ -181,7 +182,8 @@ fn draw_chat_menu(p: Palette, s: State, c: Chat, mut v: ui.View<Msg>) {
 
 fn menu_card(p: Palette, mut v: ui.View<Msg>, key: str, gap: f32, top: f32, body: (mut ui.View<Msg>) -> ()) {
     let card = v.style(ui.Style { bg: .Some(rgb(p.card)), border: .Some(rgb(p.border)), border_w: 1.0, radius: 8.0, pad: ui.Insets.all(5.0) })
-    v.col(key, ui.Box { pad: ui.Insets { top, bottom: 6.0 } }) { mut v =>
+    let fade = v.style(fade_in())
+    v.col(key, ui.Box { pad: ui.Insets { top, bottom: 6.0 }, style: fade }) { mut v =>
         v.col("card", ui.Box { gap, style: card }) { mut v => body(mut v) }
     }
 }

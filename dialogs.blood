@@ -2,7 +2,7 @@
 namespace dialforge
 
 fn draw_dialog(p: Palette, s: State, d: Dialog, mut v: ui.View<Msg>) {
-    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.75)), pad: ui.Insets.all(16.0) })
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.75)), pad: ui.Insets.all(16.0), ..fade_in_out() })
     let card = v.style(ui.Style { bg: .Some(rgb(p.panel)), border: .Some(rgb(p.border)), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(17.0) })
     let width = std.f32.min(440.0, v.width() - 32.0)
     v.col("dialog", ui.Box { h: .Fill, align: .Center, justify: .Center, style: veil }) { mut v =>

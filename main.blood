@@ -339,6 +339,12 @@ fn brighter(c: u32) -> ui.Color {
     rgb(out)
 }
 
+/// For what appears between other things. Only the outermost new box can fade. It goes at once, since they close up over it.
+fn fade_in() -> ui.Style { ui.Style { fade_enter: true, group_opacity: true } }
+
+/// For what lies over the window.
+fn fade_in_out() -> ui.Style { ui.Style { fade_exit: true, ..fade_in() } }
+
 fn words(c: u32, size: f32, face: u8) -> ui.Style {
     ui.Style { color: .Some(rgb(c)), font: ui.Font.sized(size, face) }
 }
@@ -500,6 +506,10 @@ struct Room {
     narrow: bool
     /// Width the chat list takes beside the chat.
     side: f32
+    /// How much of the narrow window's chat drawer shows.
+    drawer: f32
+    /// How much of the settings panel shows.
+    aside: f32
     /// Width of the chat area.
     main: f32
     /// Least space beside the chat column.
@@ -523,9 +533,13 @@ struct Room {
 fn Room.measure(p: Palette, s: State, mut v: ui.View<Msg>) -> Room {
     let narrow = v.width() < NARROW
     let edge: f32 = if narrow { 16.0 } else { 32.0 }
-    let side: f32 = if narrow || s.collapsed { 0.0 } else { SIDEBAR }
+    // These slide: the sidebar and the settings push the chat along, or lie over it in a narrow window.
+    let open = v.spring("sidebar", if s.collapsed { 0.0 } else { 1.0 }, motion.SETTLE)
+    let drawer = SIDEBAR * v.spring("drawer", if s.browsing && narrow { 1.0 } else { 0.0 }, motion.SETTLE)
+    let side = if narrow { 0.0 } else { SIDEBAR * open }
     let beside = s.settings && !narrow
-    let main = v.width() - side - if beside { SETTINGS } else { 0.0 }
+    let aside = SETTINGS * v.spring("settings", if s.settings { 1.0 } else { 0.0 }, motion.SETTLE)
+    let main = v.width() - side - if narrow { 0.0 } else { aside }
     let column = std.f32.min(COLUMN, main - edge * 2.0)
     let inner = column - BOX_PAD * 2.0
     let small = ui.Font.sized(13.0, REGULAR)
@@ -543,7 +557,7 @@ fn Room.measure(p: Palette, s: State, mut v: ui.View<Msg>) -> Room {
     let free = std.f32.max(0.0, v.height() - HEADER - box - notice - 12.0 - hint_height(column) - 20.0)
     // 24 of it always stays between the greeting and the box.
     let top = std.f32.max(0.0, free - 24.0) / 1.85 + 24.0
-    Room { narrow, side, main, edge, column, talk: std.f32.min(COLUMN, main - edge * 2.0 - GUTTER * 2.0), left: (main - column) / 2.0, stacked, name, top, under: std.f32.max(0.0, free - top) }
+    Room { narrow, side, drawer, aside, main, edge, column, talk: std.f32.min(COLUMN, main - edge * 2.0 - GUTTER * 2.0), left: (main - column) / 2.0, stacked, name, top, under: std.f32.max(0.0, free - top) }
 }
 
 /// A new chat's line under the message box breaks in two when it does not fit.
@@ -603,7 +617,7 @@ fn draw_models(p: Palette, s: State, room: Room, mut v: ui.View<Msg>) {
     let bottom = 20.0 + below + 12.0 + BOX_PAD + 44.0 + if room.stacked { 44.0 } else { 0.0 }
     // What is left above, less the menu's own buttons and padding.
     let list = std.f32.max(60.0, std.f32.min(320.0, v.height() - bottom - 118.0))
-    let back = v.style(ui.Style { overlay: true, pad: ui.Insets { left, top: 16.0, right: 0.0, bottom } })
+    let back = v.style(ui.Style { overlay: true, pad: ui.Insets { left, top: 16.0, right: 0.0, bottom }, enter_dy: 8.0, ..fade_in_out() })
     let menu = v.style(ui.Style {
         bg: .Some(rgb(p.raised)), border: .Some(rgb(p.menu_border)), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(7.0)
         shadow_blur: if p.light { 32.0 } else { 40.0 }, shadow_dy: if p.light { 12.0 } else { 16.0 }, shadow_alpha: if p.light { 0.16 } else { 0.5 }
@@ -820,7 +834,7 @@ fn draw_answer(p: Palette, t: Turn, k: Showing, body: f32, mut v: ui.View<Msg>) 
                 push_button(mut v, "think", if k.open { ICON_DOWN } else { ICON_RIGHT }, "Thinking", Look { h: 32.0, pad: 10.0, bg: p.bg, fg: p.muted }, .ToggleThought(k.i))
                 // Lines the icon up with the text below.
                 v.margin_x(-10.0, 0.0)
-                if k.open { v.col("open", ui.Box { pad: ui.Insets { top: 4.0, bottom: 6.0 } }) { mut v => draw_markdown(p, "thought", t.think, k.width, p.muted, 14.0, .None, .None, mut v) } }
+                if k.open { let st = v.style(fade_in()); v.col("open", ui.Box { pad: ui.Insets { top: 4.0, bottom: 6.0 }, style: st }) { mut v => draw_markdown(p, "thought", t.think, k.width, p.muted, 14.0, .None, .None, mut v) } }
             }
         }
         if !t.text.is_empty() { draw_markdown(p, "text", t.text, k.width, p.text, body, .Some(k.i), k.code, mut v) }
@@ -922,7 +936,7 @@ fn draw_notice(p: Palette, s: State, mut v: ui.View<Msg>) {
     let empty = s.relist && !s.offline
     let card = v.style(ui.Style {
         bg: .Some(rgb(if empty { p.card } else { p.alert })), border: .Some(rgb(if empty { p.border } else { p.alert })), border_w: if empty { 1.0 } else { 0.0 }
-        radius: 12.0, pad: ui.Insets { left: 16.0, top: 12.0, right: 12.0, bottom: 12.0 }
+        radius: 12.0, pad: ui.Insets { left: 16.0, top: 12.0, right: 12.0, bottom: 12.0 }, ..fade_in()
     })
     let strong = Look { pad: 16.0, size: 14.0, ..main_look(p) }
     v.row("notice", ui.Box { align: .Center, gap: 16.0, style: card }) { mut v =>
@@ -1211,28 +1225,40 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 47 }, ctrl, .Open(.Keys))
         v.key(.Escape, ui.Mods {}, .Close)
         v.row("root", ui.Box { h: .Fill }) { mut v =>
-            if room.side > 0.0 { draw_sidebar(p, s, false, mut v) }
+            if room.side > 0.0 {
+                draw_sidebar(p, s, false, mut v)
+                v.margin_x(room.side - SIDEBAR, 0.0)
+            }
             v.col("main", ui.Box { h: .Fill }) { mut v =>
                 draw_header(p, s, room, mut v)
                 if s.turns.is_empty() { draw_hello(p, s, room, mut v) } else { draw_chat(p, s, room, mut v) }
                 draw_composer(p, s, room, mut v)
             }
-            if s.settings && !room.narrow { draw_settings(p, s, false, mut v) }
-        }
-        let over = v.style(ui.Style { overlay: true })
-        if s.settings && room.narrow {
-            v.row("side", ui.Box { h: .Fill, justify: .End, style: over }) { mut v =>
-                v.key(.Escape, ui.Mods {}, .ToggleSettings)
-                draw_settings(p, s, true, mut v)
+            if room.aside > 0.0 && !room.narrow {
+                draw_settings(p, s, false, mut v)
+                v.margin_x(0.0, room.aside - SETTINGS)
             }
         }
-        if s.browsing && room.narrow {
-            v.row("chats", ui.Box { h: .Fill, style: over }) { mut v =>
-                v.key(.Escape, ui.Mods {}, if s.menu is .None && s.renaming is .None && s.folder_menu.is_empty() { .ToggleChats } else { .Close })
+        // While a drawer slides away, clicks already reach the chat.
+        if room.aside > 0.0 && room.narrow {
+            let lid = v.style(ui.Style { overlay: true, blocks_input: s.settings })
+            v.row("side", ui.Box { h: .Fill, justify: .End, style: lid }) { mut v =>
+                if s.settings { v.key(.Escape, ui.Mods {}, .ToggleSettings) }
+                draw_settings(p, s, true, mut v)
+                v.margin_x(0.0, room.aside - SETTINGS)
+            }
+        }
+        if room.drawer > 0.0 {
+            let lid = v.style(ui.Style { overlay: true, blocks_input: s.browsing })
+            v.row("chats", ui.Box { h: .Fill, style: lid }) { mut v =>
+                if s.browsing { v.key(.Escape, ui.Mods {}, if s.menu is .None && s.renaming is .None && s.folder_menu.is_empty() { .ToggleChats } else { .Close }) }
                 draw_sidebar(p, s, true, mut v)
-                v.col("rest", ui.Box { h: .Fill }) { mut v =>
-                    v.on_click(.ToggleChats)
-                    v.describe_click_label("Close chats")
+                v.margin_x(room.drawer - SIDEBAR, 0.0)
+                if s.browsing {
+                    v.col("rest", ui.Box { h: .Fill }) { mut v =>
+                        v.on_click(.ToggleChats)
+                        v.describe_click_label("Close chats")
+                    }
                 }
             }
         }
@@ -1555,7 +1581,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, jobs: std.sync.Ch
             s.close()
             if narrow { s.browsing = true } else { s.collapsed = false }
             // The field is there from the next frame on.
-            cmds.after(std.time.millis(60), .Focus(ui.key("app").child(if narrow { "chats" } else { "root" }).child("sidebar").child("search")))
+            cmds.after(std.time.millis(60), .Focus(ui.key("app").child(if narrow { "chats" } else { "root" }).child("sidebar").child("body").child("upper").child("find").child("search")))
         }
         .Focus(id) => cmds.focus(id)
         .ToggleCompare => s.compare = !s.compare
@@ -1564,8 +1590,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, jobs: std.sync.Ch
         .Open(d) => {
             s.close()
             s.dialog = .Some(d)
-            let first = match d { .Report => "report", .Download => "name", _ => "close" }
-            cmds.after(std.time.millis(60), .Focus(ui.key("app").child("dialog").child("card").child(if d == .Download { "ask" } else { "top" }).child(first)))
+            let card = ui.key("app").child("dialog").child("card")
+            let first = match d { .Report => card.child("report"), .Download => card.child("ask").child("name"), _ => card.child("top").child("close") }
+            cmds.after(std.time.millis(60), .Focus(first))
         }
         .Close => {
             s.close()
