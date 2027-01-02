@@ -1,6 +1,6 @@
 Package {
     name: "dialforge"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "dialforge.main"
     windows: Windows { icon: "dialforge.ico", product: "DialForge", description: "DialForge" }
     // Links as a GUI program, so Windows opens no terminal beside it.

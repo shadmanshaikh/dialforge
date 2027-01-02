@@ -1,49 +1,82 @@
-/// The chat list: search, pins, folders and each chat's menu.
+/// The chat list: search, pinned chats, folders, and whether Ollama answers.
 namespace dialforge
 
+/// The list's width inside its padding and edge line.
+const LIST: f32 = SIDEBAR - 21.0
+
 fn draw_sidebar(p: Palette, s: State, narrow: bool, mut v: ui.View<Msg>) {
-    let side = v.style(ui.Style { bg: .Some(rgb(p.panel)), pad: ui.Insets.all(12.0) })
-    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, gap: 10.0, style: side }) { mut v =>
-        v.row("top", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 10.0 } }) { mut v =>
-            let brand = v.style(words(p.text, 15.0, ui.FACE_SEMIBOLD))
-            v.text("brand", "DialForge", brand)
-            v.space()
-            if narrow { icon_button(p, mut v, "close", ICON_CLOSE, "Close chats", 36.0, p.panel, p.text, .ToggleChats) } else { icon_button(p, mut v, "hide", ICON_HIDE, "Hide chats", 36.0, p.panel, p.muted, .ToggleSidebar) }
+    let side = v.style(ui.Style { bg: .Some(rgb(p.panel)) })
+    let line = v.style(ui.Style { bg: .Some(rgb(p.line)) })
+    v.row("sidebar", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, style: side }) { mut v =>
+        v.col("body", ui.Box { h: .Fill }) { mut v =>
+            v.col("upper", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 10.0, top: 12.0, right: 10.0, bottom: 10.0 } }) { mut v =>
+                draw_brand(p, s, narrow, mut v)
+                let new = v.style(ui.Style { border: .Some(rgb(p.border)), border_w: 1.0, ..press_style(p.card, 8.0, 12.0) })
+                let text = v.style(words(p.text, 13.0, MEDIUM))
+                let glyph = v.style(words(p.text, 16.0, ICON_FACE))
+                v.row("new", ui.Box { h: .Fixed(38.0), align: .Center, gap: 8.0, style: new }) { mut v =>
+                    v.on_click(.NewChat)
+                    v.describe_click_label("New chat")
+                    v.text("icon", ICON_NEW, glyph)
+                    v.decorative()
+                    v.text("label", "New chat", text)
+                }
+                draw_search(p, s, mut v)
+                v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v => draw_sections(p, s, mut v) }
+                if s.gone is .Some(_) {
+                    let card = v.style(ui.Style { bg: .Some(rgb(p.raised)), radius: 8.0, pad: ui.Insets { left: 10.0, top: 6.0, right: 6.0, bottom: 6.0 } })
+                    let say = v.style(words(p.text, 13.0, REGULAR))
+                    v.row("gone", ui.Box { align: .Center, style: card }) { mut v =>
+                        v.text("text", "Chat deleted", say)
+                        v.describe_live_polite()
+                        v.space()
+                        push_button(mut v, "undo", "", "Undo", Look { h: 30.0, pad: 10.0, face: SEMIBOLD, bg: p.raised, fg: p.accent }, .Undo)
+                    }
+                }
+            }
+            v.rect("rule", ui.Box { h: .Fixed(1.0), style: line })
+            draw_status(p, s, mut v)
         }
-        let st = v.style(press_style(p, p.soft, 10.0, 12.0))
-        let glyph = v.style(words(p.text, 12.0, ICON_FACE))
-        let text = v.style(words(p.text, 14.0, ui.FACE_MEDIUM))
-        v.row("new", ui.Box { h: .Fixed(40.0), align: .Center, gap: 8.0, style: st }) { mut v =>
-            v.on_click(.NewChat)
-            v.describe_click_label("New chat")
-            v.text("icon", ICON_NEW, glyph)
+        v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: line })
+    }
+}
+
+fn draw_brand(p: Palette, s: State, narrow: bool, mut v: ui.View<Msg>) {
+    let brand = v.style(words(p.text, 16.0, HEADING))
+    v.row("brand", ui.Box { h: .Fixed(36.0), align: .Center, gap: 10.0, pad: ui.Insets { left: 6.0 } }) { mut v =>
+        if !s.tile.is_none() {
+            v.image("tile", ui.Size { w: 28.0, h: 28.0 }, s.tile)
             v.decorative()
-            v.text("label", "New chat", text)
         }
-        let field = input_style(p, mut v, "search", s.query.is_empty(), p.edge)
-        v.field("search", "Search chats", s.query, ui.FieldSpec { style: field }) { move t => .Query(move t) }
+        v.text("name", "DialForge", brand)
+        v.space()
+        if narrow {
+            push_button(mut v, "hide", "", "Close", Look { h: 36.0, pad: 10.0, ..soft_look(p) }, .ToggleChats)
+        } else {
+            icon_button(mut v, "hide", ICON_PANEL, "Collapse sidebar", 36.0, p.panel, p.muted, .ToggleSidebar)
+            // Its picture sits where that of the design's wider button does.
+            v.margin_x(0.0, 2.0)
+        }
+    }
+}
+
+fn draw_search(p: Palette, s: State, mut v: ui.View<Msg>) {
+    let card = v.style(ui.Style { bg: .Some(rgb(p.bg)), border: .Some(rgb(p.line)), border_w: 1.0, radius: 8.0, pad: ui.Insets { left: 12.0, top: 2.0, right: 5.0, bottom: 2.0 } })
+    let glyph = v.style(words(p.muted, 16.0, ICON_FACE))
+    v.row("find", ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0, style: card }) { mut v =>
+        v.text("icon", ICON_SEARCH, glyph)
+        v.decorative()
+        let field = v.style(ui.Style { border: .None, border_w: 0.0, radius: 6.0, pad: ui.Insets.xy(4.0, 0.0), ..input_style(p, mut v, "search", s.query.is_empty(), p.bg) })
+        v.field("search", "Search chats", s.query, ui.FieldSpec { h: .Fixed(30.0), style: field }) { move t => .Query(move t) }
         v.describe_label("Search chats")
         v.on_key(.Escape, ui.Mods {}, .Query(""))
-        v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v => draw_sections(p, s, mut v) }
-        if s.gone is .Some(_) {
-            let card = v.style(ui.Style { bg: .Some(rgb(p.soft)), radius: 9.0, pad: ui.Insets { left: 12.0 } })
-            let say = v.style(words(p.text, 13.0, ui.FACE_REGULAR))
-            v.row("gone", ui.Box { align: .Center, style: card }) { mut v =>
-                v.text("text", "Chat deleted", say)
-                v.describe_live_polite()
-                v.space()
-                push_button(p, mut v, "undo", "", "Undo", p.soft, p.accent, .Undo)
-            }
-        }
-        draw_status(p, s, mut v)
     }
 }
 
 fn draw_sections(p: Palette, s: State, mut v: ui.View<Msg>) {
-    let quiet = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), ..words(p.muted, 12.0, ui.FACE_MEDIUM) })
     let searching = !s.query.trim().is_empty()
     if s.chats.is_empty() || (searching && s.found.is_empty()) {
-        v.text("none", if s.chats.is_empty() { "No saved chats yet" } else { "No chats match." }, quiet)
+        v.col("none", ui.Box { pad: ui.Insets.xy(10.0, 8.0) }) { mut v => para(mut v, "text", if s.chats.is_empty() { "Your chats will show here." } else { "No chats match." }, p.muted, 13.0, REGULAR, 1.5, 0.0, 0.0) }
         v.describe_live_polite()
         return
     }
@@ -62,12 +95,12 @@ fn draw_sections(p: Palette, s: State, mut v: ui.View<Msg>) {
         for i in rows {
             let c = s.chats[i]
             if s.renaming == .Some(c.id) {
-                v.row("r${c.id}", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    name_field(p, mut v, "name", "Chat name", s.name, .SaveRename) { move t => .RenameText(move t) }
-                    push_button(p, mut v, "save", "", "Save", p.soft, p.text, .SaveRename)
+                v.row("r${c.id}", ui.Box { gap: 4.0 }) { mut v =>
+                    name_field(p, mut v, "name", "Chat name", "Chat name", s.name, 36.0, .SaveRename) { move t => .RenameText(move t) }
+                    push_button(mut v, "save", "", "Save", Look { pad: 10.0, ..soft_look(p) }, .SaveRename)
                 }
             } else {
-                draw_chat_row(p, c, s.chat == .Some(c.id), s.menu == .Some(c.id), mut v)
+                draw_chat_row(p, c, s.chat == .Some(c.id) || s.menu == .Some(c.id), mut v)
             }
             if s.menu == .Some(c.id) { draw_chat_menu(p, s, c, mut v) }
         }
@@ -75,103 +108,106 @@ fn draw_sections(p: Palette, s: State, mut v: ui.View<Msg>) {
 }
 
 fn draw_section_title(p: Palette, s: State, title: str, count: u64, folder: str, part: u64, mut v: ui.View<Msg>) {
-    let quiet = v.style(words(p.muted, 12.0, ui.FACE_MEDIUM))
-    let glyph = v.style(words(p.muted, 12.0, ICON_FACE))
+    let caps = v.style(words(p.muted, 12.0, CAPS))
+    let quiet = v.style(words(p.muted, 12.0, MEDIUM))
+    let glyph = v.style(words(p.muted, 16.0, ICON_FACE))
     let named = !folder.is_empty()
-    v.row("s$part", ui.Box { h: .Fixed(30.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0 } }) { mut v =>
+    v.col("s$part", ui.Box { pad: ui.Insets { left: 10.0, top: 14.0, right: 10.0, bottom: 4.0 } }) { mut v => v.row("line", ui.Box { h: .Fixed(if named { 24.0 } else { 18.0 }), align: .Center, gap: 6.0 }) { mut v =>
         if named {
             v.text("icon", ICON_FOLDER, glyph)
             v.decorative()
         }
-        let fits = one_line(title, 12.0, ui.FACE_MEDIUM, 130.0, mut v)
-        v.text("title", fits, quiet)
+        let fits = one_line(std.text.upper(title), 12.0, CAPS, 130.0, mut v)
+        v.text("title", fits, caps)
         v.describe_heading()
-        v.text("count", "$count", quiet)
         v.space()
-        if named { icon_button(p, mut v, "more", ICON_MORE, "Options for folder $title", 28.0, p.panel, p.muted, .FolderMenu(folder.clone())) }
-    }
+        v.text("count", "$count", quiet)
+        if named {
+            icon_button(mut v, "more", ICON_MORE, "Folder options for $title", 24.0, p.panel, p.muted, .FolderMenu(folder.clone()))
+            v.margin_x(0.0, -6.0)
+        }
+    } }
     if !named || s.folder_menu != folder { return }
-    menu_card(p, mut v, "m$part") { mut v =>
-        name_field(p, mut v, "name", "Folder name", s.name, .SaveFolder) { move t => .FolderText(move t) }
-        menu_item(p, mut v, "save", "Rename folder", p.text, .SaveFolder)
-        menu_item(p, mut v, "drop", "Delete folder, keep chats", p.text, .DropFolder)
+    menu_card(p, mut v, "m$part", 4.0, 0.0) { mut v =>
+        v.row("edit", ui.Box { gap: 4.0 }) { mut v =>
+            name_field(p, mut v, "name", "Folder name", "Folder name", s.name, 30.0, .SaveFolder) { move t => .FolderText(move t) }
+            push_button(mut v, "save", "", "Rename", Look { h: 30.0, pad: 10.0, ..soft_look(p) }, .SaveFolder)
+        }
+        menu_item(p, mut v, "drop", "Delete folder, keep chats", p.error, .DropFolder)
     }
 }
 
 /// One saved chat. Its pin and menu buttons show on the open chat and under the pointer.
-fn draw_chat_row(p: Palette, c: Chat, on: bool, open: bool, mut v: ui.View<Msg>) {
+fn draw_chat_row(p: Palette, c: Chat, on: bool, mut v: ui.View<Msg>) {
     let key = "c${c.id}"
     let id = v.scope_id().child(key)
-    let tools = on || open || v.hover_within(id)
-    let bg = if on || open { p.soft } else { p.panel }
+    let tools = on || v.hover_within(id)
+    let bg = if tools { p.raised } else { p.panel }
     let title = c.title()
-    let rev = std.hash.fnv1a(std.bytes.of_str("${p.bg} $on $open $tools ${c.pinned} $title"))
-    let back = v.style(ui.Style { bg: .Some(rgb(bg)), radius: 9.0 })
-    v.row_rev(key, rev, ui.Box { h: .Fixed(ROW), align: .Center, style: back }) { mut v =>
-        let st = v.style(ui.Style {
-            color: .Some(rgb(p.text)), font: ui.Font.sized(13.0, ui.FACE_REGULAR)
-            pad: ui.Insets.xy(10.0, 7.0), ..press_style(p, bg, 9.0, 0.0)
-        })
-        let fits = one_line(title, 13.0, ui.FACE_REGULAR, SIDEBAR - 44.0 - if tools { 56.0 } else { 0.0 }, mut v)
-        v.button_box("open", fits, .Fill, .Fixed(ROW), st, .OpenChat(c.id))
-        v.describe_label(title)
+    let rev = std.hash.fnv1a(std.bytes.of_str("${p.light} $tools ${c.pinned} $title"))
+    let back = v.style(ui.Style { bg: .Some(rgb(bg)), radius: 8.0 })
+    v.row_rev(key, rev, ui.Box { h: .Fixed(34.0), align: .Center, style: back }) { mut v =>
+        let st = v.style(ui.Style { color: .Some(rgb(p.text)), font: ui.Font.sized(13.0, REGULAR), ..press_style(bg, 8.0, 10.0) })
+        let text = v.style(words(p.text, 13.0, REGULAR))
+        let fits = one_line(title, 13.0, REGULAR, LIST - 20.0 - if tools { 61.0 } else { 0.0 }, mut v)
+        v.row("open", ui.Box { h: .Fixed(34.0), align: .Center, style: st }) { mut v =>
+            v.on_click(.OpenChat(c.id))
+            v.describe_click_label(title)
+            v.text("title", fits, text)
+        }
         if tools {
-            icon_button(p, mut v, "pin", if c.pinned { ICON_PINNED } else { ICON_PIN }, if c.pinned { "Unpin $title" } else { "Pin $title" }, 28.0, bg, if c.pinned { p.accent } else { p.muted }, .Pin(c.id))
-            icon_button(p, mut v, "more", ICON_MORE, "Options for $title", 28.0, bg, p.muted, .RowMenu(c.id))
+            icon_button(mut v, "pin", if c.pinned { ICON_PINNED } else { ICON_PIN }, if c.pinned { "Unpin $title" } else { "Pin $title" }, 28.0, bg, if c.pinned { p.accent } else { p.muted }, .Pin(c.id))
+            v.margin_x(0.0, 2.0)
+            icon_button(mut v, "more", ICON_MORE, "Options for $title", 28.0, bg, p.muted, .RowMenu(c.id))
+            v.margin_x(0.0, 2.0)
         }
     }
 }
 
 fn draw_chat_menu(p: Palette, s: State, c: Chat, mut v: ui.View<Msg>) {
-    menu_card(p, mut v, "m${c.id}") { mut v =>
+    menu_card(p, mut v, "m${c.id}", 2.0, 2.0) { mut v =>
         menu_item(p, mut v, "rename", "Rename", p.text, .StartRename(c.id))
         for i in 0..s.folders.len() {
             if s.folders[i] != c.folder { menu_item(p, mut v, "f$i", "Move to ${s.folders[i]}", p.text, .Move(c.id, s.folders[i].clone())) }
         }
         if !c.folder.is_empty() { menu_item(p, mut v, "out", "Remove from ${c.folder}", p.text, .Move(c.id, "")) }
-        v.row("add", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            name_field(p, mut v, "name", "New folder", s.name, .AddFolder(c.id)) { move t => .FolderText(move t) }
-            push_button(p, mut v, "go", "", "Move", p.soft, p.text, .AddFolder(c.id))
+        v.row("add", ui.Box { gap: 4.0 }) { mut v =>
+            name_field(p, mut v, "name", "New folder name", "New folder", s.name, 30.0, .AddFolder(c.id)) { move t => .FolderText(move t) }
+            push_button(mut v, "go", "", "Move", Look { h: 30.0, pad: 10.0, ..soft_look(p) }, .AddFolder(c.id))
         }
-        menu_item(p, mut v, "delete", "Delete chat", p.danger, .DeleteChat(c.id))
+        menu_item(p, mut v, "delete", "Delete chat", p.error, .DeleteChat(c.id))
     }
 }
 
-fn menu_card(p: Palette, mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
-    let card = v.style(ui.Style { bg: .Some(rgb(p.soft)), border: .Some(rgb(p.line)), border_w: 1.0, radius: 10.0, pad: ui.Insets.all(6.0) })
-    v.col(key, ui.Box { gap: 2.0, style: card }) { mut v => body(mut v) }
+fn menu_card(p: Palette, mut v: ui.View<Msg>, key: str, gap: f32, top: f32, body: (mut ui.View<Msg>) -> ()) {
+    let card = v.style(ui.Style { bg: .Some(rgb(p.card)), border: .Some(rgb(p.border)), border_w: 1.0, radius: 8.0, pad: ui.Insets.all(5.0) })
+    v.col(key, ui.Box { pad: ui.Insets { top, bottom: 6.0 } }) { mut v =>
+        v.col("card", ui.Box { gap, style: card }) { mut v => body(mut v) }
+    }
 }
 
 fn menu_item(p: Palette, mut v: ui.View<Msg>, key: str, label: str, fg: u32, move msg: Msg) {
-    let st = v.style(press_style(p, p.soft, 7.0, 10.0))
-    let text = v.style(words(fg, 13.0, ui.FACE_REGULAR))
-    let fits = one_line(label, 13.0, ui.FACE_REGULAR, SIDEBAR - 58.0, mut v)
-    v.row(key, ui.Box { h: .Fixed(32.0), align: .Center, style: st }) { mut v =>
-        v.on_click(move msg)
-        v.describe_click_label(label)
-        v.text("label", fits, text)
-    }
+    let fits = one_line(label, 13.0, REGULAR, LIST - 26.0, mut v)
+    push_button(mut v, key, "", fits, Look { h: 30.0, pad: 8.0, w: .Fill, bg: p.card, fg }, move msg)
 }
 
 /// Whether Ollama answers, and where to report a problem.
 fn draw_status(p: Palette, s: State, mut v: ui.View<Msg>) {
     let loading = s.busy && !s.chatting
-    let dot = v.style(words(if loading { p.muted } else if s.offline { p.danger } else { p.good }, 8.0, ICON_FACE))
-    let strong = v.style(words(p.text, 12.0, ui.FACE_MEDIUM))
-    let quiet = v.style(words(p.muted, 12.0, ui.FACE_REGULAR))
-    v.row("status", ui.Box { align: .Center, gap: 9.0, pad: ui.Insets { left: 10.0 } }) { mut v =>
-        v.text("dot", ICON_DOT, dot)
-        v.decorative()
-        v.col("words", ui.Box {}) { mut v =>
+    let dot = v.style(ui.Style { bg: .Some(rgb(if loading { p.muted } else if s.offline { p.error } else { p.good })), radius: 4.0 })
+    let strong = v.style(words(p.text, 13.0, MEDIUM))
+    let quiet = v.style(words(p.muted, 12.0, REGULAR))
+    v.row("status", ui.Box { h: .Fixed(56.35), align: .Center, gap: 10.0, pad: ui.Insets { left: 16.0, top: 1.4, right: 16.0 } }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+        v.col("words", ui.Box { gap: 0.6 }) { mut v =>
             v.text("state", if loading { "Connecting to Ollama" } else if s.offline { "Ollama offline" } else { "Ollama connected" }, strong)
             v.describe_live_polite()
-            let fits = one_line(s.server, 12.0, ui.FACE_REGULAR, SIDEBAR - 60.0, mut v)
+            let fits = one_line(s.server, 12.0, REGULAR, SIDEBAR - 51.0, mut v)
             v.text("server", fits, quiet)
         }
     }
-    v.row("about", ui.Box { align: .Center }) { mut v =>
-        push_button(p, mut v, "report", "", "Report a problem", p.panel, p.muted, .Open(.Report))
-        v.margin_x(-2.0, 0.0)
+    v.row("about", ui.Box { align: .Center, pad: ui.Insets { left: 6.0, right: 16.0, bottom: 2.6 } }) { mut v =>
+        push_button(mut v, "report", "", "Report a problem", Look { h: 28.0, pad: 10.0, size: 12.0, bg: p.panel, fg: p.muted }, .Open(.Report))
         v.space()
         v.text("version", "Pilot $VERSION", quiet)
     }

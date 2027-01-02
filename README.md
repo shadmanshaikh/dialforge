@@ -18,7 +18,7 @@
 DialForge is a native Windows chat window for models running in Ollama. Ollama downloads and runs the models. DialForge gives you saved chats, side-by-side model comparison, and a switch that decides whether a model thinks before it answers.
 
 > [!NOTE]
-> DialForge is an early version (0.1.0), and its interface is still changing.
+> DialForge is an early version (0.2.0), and its interface is still changing.
 
 ## Features
 
@@ -65,18 +65,13 @@ Ollama's desktop app also has chat, file attachments and a context length settin
 
 ## Getting started
 
-**You need:** Windows 10 or 11, [Ollama](https://ollama.com/download), and the [Blood](https://github.com/anomalyco/blood) compiler. There is no ready-made download yet.
+**You need:** Windows 10 or 11 and [Ollama](https://ollama.com/download).
 
 1. Install and start Ollama.
-2. Build DialForge:
+2. Download `DialForge.exe` from the [latest release](https://github.com/shadmanshaikh/dialforge/releases/latest).
+3. Open it and download a model from the model menu. `llama3.2:3b` is a small one to start with.
 
-   ```sh
-   git clone https://github.com/shadmanshaikh/dialforge.git
-   cd dialforge
-   blood build --release -o DialForge.exe
-   ```
-
-3. Open `DialForge.exe` and download a model from the model menu. `llama3.2:3b` is a small one to start with.
+The app is not code-signed, so Windows may show a warning the first time you open it.
 
 DialForge connects to `http://127.0.0.1:11434`. To use another address, open **Model settings**. Only `http://` addresses work.
 
@@ -108,10 +103,13 @@ Chats and settings are plain JSON files in `%APPDATA%\DialForge`. Messages go on
 
 ## Development
 
-Run the tests with:
+To build DialForge yourself, install the [Blood](https://github.com/anomalyco/blood) compiler, then run:
 
 ```sh
+git clone https://github.com/shadmanshaikh/dialforge.git
+cd dialforge
 blood test
+blood build --release -o DialForge.exe
 ```
 
 DialForge is built and tested with Blood 0.0.30.
@@ -125,4 +123,7 @@ DialForge is built and tested with Blood 0.0.30.
 | `store.blood` | Saved chats and settings |
 | `files.blood` | Attachments |
 | `markdown.blood` | Formatting of replies |
+| `fonts.blood` | The app's fonts |
 | `dialforge_tests.blood` | Tests |
+
+The text font is IBM Plex, cut down and renamed, under the [SIL Open Font License](OFL.txt).

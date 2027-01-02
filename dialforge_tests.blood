@@ -209,7 +209,7 @@ test "data from before the rename moves over without replacing anything" {
 }
 
 test "the built-in mascot decodes" {
-    assert mascot_image() is .Some(m) && m.w == 384 && m.h == 384 && m.pixels.len() == 589_824 && m.pixels[3] == 0
+    assert mascot_image() is .Some(m) && m.w == 440 && m.h == 440 && m.pixels.len() == 774_400
 }
 
 test "names, pins and folders are searched, survive a restart and leave chat files alone" {
@@ -322,4 +322,77 @@ test "a download reports its progress and refreshes the model list" {
     assert !s.pulling && s.pull_status == "x:1 is ready" && jobs.len() == 1
     s.apply(parse_pull(std.bytes.of_str("{\"error\":\"no such model\"}")))
     assert s.pull_status == "no such model"
+}
+
+test "the mascot's edge fades and its small copy has round corners" {
+    let m = mascot_image() ?? { assert false; return }
+    let disc = mascot_disc(m, 0.76, 1.0)
+    let tile = mascot_tile(m)
+    let centre: u64 = (220 * 440 + 220) * 4 + 3
+    assert disc[3] == 0 && disc[centre] == 255
+    assert tile.len() == TILE * TILE * 4 && tile[3] == 0 && tile[(TILE / 2 * TILE + TILE / 2) * 4 + 3] == 255
+}
+
+test "the built-in fonts are written once and are all there" {
+    provide { std.sys.MemFs } {
+        assert write_fonts("d/fonts")
+        for name in FONT_NAMES { assert std.sys.Fs.exists("d/fonts/$name.ttf")? }
+        assert write_fonts("d/fonts")
+    }
+}
+
+test "code comments are told apart, and numbers get commas" {
+    let runs = split_comments("-- a\nWHERE x\n\n-- b\nAND y", "sql")
+    assert runs.len() == 4 && runs[0].0 == "-- a" && runs[0].1 && runs[1].0 == "WHERE x\n" && !runs[1].1 && runs[2].1 && runs[3].0 == "AND y"
+    assert split_comments("# a\nb", "json").len() == 1 && split_comments("", "sql").len() == 1
+    assert commas(7) == "7" && commas(4096) == "4,096" && commas(131072) == "131,072" && commas(1000000) == "1,000,000"
+}
+
+test "a report never holds the server address, and is copied while there is no repo" {
+    let jobs = std.sync.Channel.new<Job>(4)
+    let stops = std.sync.Channel.new<bool>(1)
+    let events = std.sync.Channel.unbounded<Event>()
+    defer jobs.release()
+    defer stops.release()
+    defer events.release()
+    let cmds = ui.Cmds.new<Msg>()
+    provide { std.sys.MemFs } {
+        let assert .Some(s) = State.new(Loaded { settings: Settings {}, chats: [], notice: "" }, 7)
+        s.server = "http://10.1.2.3:11434"
+        assert s.report_text() == "\n\n---\nDialForge: Pilot $VERSION\nModel: No model"
+        s.report = ui.SharedDocument.new(ui.key("report-doc"), "It broke", ui.doc.HistoryLimit {}, 1) ?? s.report
+        on(mut s, .SendReport, mut cmds, jobs, stops, events)
+        assert s.no_repo == REPO.is_empty()
+    }
+}
+
+test "Ollama stopping and starting is noticed without a refresh" {
+    let jobs = std.sync.Channel.new<Job>(4)
+    let stops = std.sync.Channel.new<bool>(1)
+    let events = std.sync.Channel.unbounded<Event>()
+    defer jobs.release()
+    defer stops.release()
+    defer events.release()
+    let cmds = ui.Cmds.new<Msg>()
+    let assert .Some(s) = State.new(Loaded { settings: Settings {}, chats: [], notice: "" }, 7)
+    s.apply(.Models([Model { name: "m" }]))
+    on(mut s, .Check, mut cmds, jobs, stops, events)
+    on(mut s, .Check, mut cmds, jobs, stops, events)
+    // One at a time, and it never looks like work.
+    assert jobs.len() == 1 && s.checking && !s.busy
+    let _ = events.send(.Checked { server: s.server.clone(), models: [], why: "down" })
+    on(mut s, .Poll, mut cmds, jobs, stops, events)
+    assert s.offline && s.relist && s.notice == "down" && !s.checking && !s.polling
+    // Sending while it is down leaves the notice alone.
+    s.draft = ui.SharedDocument.new(ui.key("draft-doc"), "hi", ui.doc.HistoryLimit {}, 1) ?? s.draft
+    on(mut s, .Send, mut cmds, jobs, stops, events)
+    assert s.turns.is_empty() && !s.draft.is_empty() && s.relist && s.notice == "down"
+    s.apply(.Checked { server: "http://other:1", models: [Model { name: "m" }], why: "" })
+    assert s.offline
+    s.apply(.Checked { server: s.server.clone(), models: [Model { name: "m" }], why: "" })
+    assert !s.offline && !s.relist && s.notice.is_empty()
+    // A late answer must not end a reply.
+    on(mut s, .Send, mut cmds, jobs, stops, events)
+    s.apply(.Checked { server: s.server.clone(), models: [], why: "down" })
+    assert s.busy && s.chatting && !s.offline
 }

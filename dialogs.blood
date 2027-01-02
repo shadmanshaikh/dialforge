@@ -1,28 +1,29 @@
-/// The windows that open over the chat: export, shortcuts, a problem report, model downloads and first-run setup.
+/// The windows that open over the chat: export, shortcuts, a problem report and model downloads. Also first-run setup.
 namespace dialforge
 
 fn draw_dialog(p: Palette, s: State, d: Dialog, mut v: ui.View<Msg>) {
-    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.55)), pad: ui.Insets.all(16.0) })
-    let card = v.style(ui.Style { bg: .Some(rgb(p.panel)), border: .Some(rgb(p.line)), border_w: 1.0, radius: 16.0, pad: ui.Insets.all(20.0) })
-    let width = std.f32.min(if d == .Export { 640.0 } else { 480.0 }, v.width() - 32.0)
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.75)), pad: ui.Insets.all(16.0) })
+    let card = v.style(ui.Style { bg: .Some(rgb(p.panel)), border: .Some(rgb(p.border)), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(17.0) })
+    let width = std.f32.min(440.0, v.width() - 32.0)
     v.col("dialog", ui.Box { h: .Fill, align: .Center, justify: .Center, style: veil }) { mut v =>
+        // Blending happens in linear light: this looks like the design's 0.55.
         // A full-window layer hides the window's own shortcuts, so each one needs its own Esc.
         v.key(.Escape, ui.Mods {}, .Close)
-        v.col("card", ui.Box { w: .Fixed(width), gap: 14.0, style: card }) { mut v =>
-            let title = match d { .Export => "Export chat", .Keys => "Keyboard shortcuts", .Report => "Report a problem", .Download => "Download a model", .Setup => "Set up DialForge" }
-            let head = v.style(words(p.text, 18.0, ui.FACE_SEMIBOLD))
-            v.row("top", ui.Box { align: .Center }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(width), style: card }) { mut v =>
+            let title = match d { .Export => "Export chat", .Keys => "Keyboard shortcuts", .Report => "Report a problem", .Download => "Download a model" }
+            let head = v.style(words(p.text, 16.0, SEMIBOLD))
+            v.row("top", ui.Box { h: .Fixed(32.0), align: .Center }) { mut v =>
                 v.text("title", title, head)
                 v.describe_heading()
                 v.space()
-                icon_button(p, mut v, "close", ICON_CLOSE, "Close", 36.0, p.panel, p.text, .Close)
+                push_button(mut v, "close", "", "Close", Look { h: 32.0, pad: 10.0, ..soft_look(p) }, .Close)
             }
+            v.rect("gap", ui.Box { h: .Fixed(12.0) })
             match d {
                 .Export => draw_export(p, s, mut v)
                 .Keys => draw_keys(p, mut v)
                 .Report => draw_report(p, s, mut v)
-                .Download => draw_download(p, s, width - 42.0, mut v)
-                .Setup => draw_setup(p, mut v)
+                .Download => draw_download(p, s, width - 34.0, mut v)
             }
         }
         v.describe_dialog()
@@ -31,86 +32,190 @@ fn draw_dialog(p: Palette, s: State, d: Dialog, mut v: ui.View<Msg>) {
 
 fn draw_export(p: Palette, s: State, mut v: ui.View<Msg>) {
     let text = if s.chat is .Some(id) && s.find(id) is .Some(i) { s.chats[i].markdown() } else { "" }
-    let box = v.style(ui.Style { bg: .Some(rgb(p.bg)), radius: 10.0, pad: ui.Insets.all(14.0) })
-    let mono = v.style(ui.Style { color: .Some(rgb(p.text)), font: spaced(12.0, ui.FACE_MONO, 1.5) })
-    v.scroll("preview", ui.Box { h: .Fixed(std.f32.min(320.0, v.height() - 220.0)), style: box }) { mut v => v.text("text", text, mono) }
-    v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-        push_button(p, mut v, "save", "", "Save as .md", p.accent, p.on_accent, .SaveExport)
-        push_button(p, mut v, "copy", "", if s.copied_all { "Copied" } else { "Copy" }, p.soft, p.text, .CopyExport)
+    let box = v.style(ui.Style { bg: .Some(rgb(p.bg)), border: .Some(rgb(p.field)), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(11.0, 11.0) })
+    v.scroll("preview", ui.Box { h: .Fixed(std.f32.min(220.0, v.height() - 170.0)), style: box }) { mut v => para(mut v, "text", text, p.text, 12.0, MONO, 1.5, 0.0, 0.0) }
+    v.row("buttons", ui.Box { gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+        push_button(mut v, "save", "", "Download .md", Look { h: 34.0, ..main_look(p) }, .SaveExport)
+        push_button(mut v, "copy", "", if s.copied_all { "Copied" } else { "Copy" }, Look { h: 34.0, ..soft_look(p) }, .CopyExport)
     }
 }
 
 fn draw_keys(p: Palette, mut v: ui.View<Msg>) {
-    let name = v.style(words(p.text, 14.0, ui.FACE_REGULAR))
-    let keys = v.style(words(p.muted, 13.0, ui.FACE_MONO))
+    let name = v.style(words(p.text, 13.0, REGULAR))
+    let keys = v.style(words(p.muted, 13.0, MONO))
     let rows: [(str, str); 7] = [
-        ("Search chats", "Ctrl+K"), ("New chat", "Ctrl+Shift+O"), ("Show or hide chats", "Ctrl+B"), ("Show shortcuts", "Ctrl+/"),
-        ("Close a menu or dialog", "Esc"), ("Send message", "Enter"), ("New line", "Shift+Enter"),
+        ("Search chats", "Ctrl / \u{2318} + K"), ("New chat", "Ctrl / \u{2318} + Shift + O"), ("Toggle sidebar", "Ctrl / \u{2318} + B"), ("Show shortcuts", "Ctrl / \u{2318} + /"),
+        ("Close a menu or dialog", "Esc"), ("Send message", "Enter"), ("New line", "Shift + Enter"),
     ]
-    v.col("list", ui.Box { gap: 10.0 }) { mut v =>
-        for i in 0..rows.len() {
-            v.row_ix(i, ui.Box { align: .Center }) { mut v =>
-                v.text("name", rows[i].0, name)
-                v.space()
-                v.text("keys", rows[i].1, keys)
-            }
+    for i in 0..rows.len() {
+        v.row_ix(i, ui.Box { h: .Fixed(31.5), align: .Center }) { mut v =>
+            v.text("name", rows[i].0, name)
+            v.space()
+            v.text("keys", rows[i].1, keys)
         }
     }
 }
 
 fn draw_report(p: Palette, s: State, mut v: ui.View<Msg>) {
-    let ask = v.style(words(p.text, 14.0, ui.FACE_MEDIUM))
-    let quiet = v.style(words(p.muted, 13.0, ui.FACE_REGULAR))
-    v.text("ask", "What happened?", ask)
-    let st = input_style(p, mut v, "report", s.report.is_empty(), p.edge)
-    v.editor("report", "What you did, and what went wrong", s.report, s.report_pane, ui.EditorSpec { h: .Fixed(110.0), style: st }) { move c => .Report(move c) }
-    v.text("note", "Nothing is sent. The copied report adds the app version, model and server address, not your chats.", quiet)
-    push_button(p, mut v, "copy", "", if s.copied_all { "Copied" } else { "Copy report" }, p.accent, p.on_accent, .CopyReport)
+    para(mut v, "ask", "What happened?", p.text, 13.0, REGULAR, 1.5, 0.0, 6.0)
+    let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0 + lead(13.0, 1.5)), font: spaced(13.0, REGULAR, 1.5), ..input_style(p, mut v, "report", s.report.is_empty(), p.field) })
+    v.editor("report", "", s.report, s.report_pane, ui.EditorSpec { h: .Fixed(100.0), style: st }) { move c => .Report(move c) }
+    v.describe_label("What happened?")
+    para(mut v, "note", "This opens a GitHub issue for you to check and submit. It adds the app version and model name, never your chats or server address.", p.muted, 12.0, REGULAR, 1.5, 8.0, 8.0)
+    let ready = !s.report.text().trim().is_empty()
+    v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+        push_button(mut v, "send", "", "Open GitHub issue", Look { h: 34.0, face: SEMIBOLD, bg: if ready { p.accent } else { p.active }, fg: if ready { p.on_accent } else { p.dim } }, .SendReport)
+        push_button(mut v, "copy", "", if s.copied_all { "Copied" } else { "Copy report" }, Look { h: 34.0, ..soft_look(p) }, .CopyReport)
+    }
+    if s.no_repo {
+        para(mut v, "norepo", "The GitHub repo isn't set yet, so the report was copied instead.", p.muted, 12.0, REGULAR, 1.5, 8.0, 0.0)
+        v.describe_live_polite()
+    }
+}
+
+/// How much of the running download has arrived, from 0 to 1.
+fn State.pulled(s: State) -> f32 { if s.pull_total == 0 { 0.0 } else { (s.pull_done.to_f64() / s.pull_total.to_f64()).to_f32() } }
+
+fn draw_bar(p: Palette, share: f32, width: f32, mut v: ui.View<Msg>) {
+    let track = v.style(ui.Style { bg: .Some(rgb(p.active)), radius: 3.0 })
+    let fill = v.style(ui.Style { bg: .Some(rgb(p.accent)), radius: 3.0 })
+    v.row("track", ui.Box { h: .Fixed(6.0), style: track }) { mut v => v.rect("fill", ui.Box { w: .Fixed(width * share), h: .Fixed(6.0), style: fill }) }
+    v.describe_range(share * 100.0, 0.0, 100.0)
 }
 
 fn draw_download(p: Palette, s: State, width: f32, mut v: ui.View<Msg>) {
-    let quiet = v.style(words(p.muted, 13.0, ui.FACE_REGULAR))
-    let names: [str; 3] = ["llama3.2:3b", "qwen3:8b", "mistral:7b"]
-    v.row("ask", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        name_field(p, mut v, "name", "Model name, such as mistral:7b", s.pull_name, .Pull) { move t => .PullName(move t) }
-        if s.pulling { push_button(p, mut v, "stop", "", "Cancel", p.soft, p.text, .CancelPull) } else { push_button(p, mut v, "go", "", "Download", p.accent, p.on_accent, .Pull) }
+    v.row("ask", ui.Box { gap: 8.0 }) { mut v =>
+        name_field(p, mut v, "name", "Model name", "e.g. llama3.2:3b", s.pull_name, 34.0, .Pull) { move t => .PullName(move t) }
+        if s.pulling { push_button(mut v, "stop", "", "Cancel", Look { h: 34.0, ..soft_look(p) }, .CancelPull) } else { push_button(mut v, "go", "", "Download", Look { h: 34.0, ..main_look(p) }, .Pull) }
     }
-    if !s.pulling { draw_chips(p, mut v, "ideas", names, .None, width) { i => .PullName(names[i].clone()) } }
+    let names: Vec<str> = []
+    let labels: Vec<str> = []
+    for o in offers() {
+        let here = false
+        for m in s.models { here = here || m.name == o.name }
+        if !here { names.push(o.name.clone()); labels.push("${o.name}, ${gigabytes(o.size)} GB") }
+    }
+    if !names.is_empty() {
+        v.rect("gap", ui.Box { h: .Fixed(8.0) })
+        draw_chips(p, mut v, "ideas", "", labels, .None, width, false) { i => .PullName(names[i].clone()) }
+    }
     if s.pulling || !s.pull_status.is_empty() {
-        let share = if s.pull_total == 0 { 0.0 } else { (s.pull_done.to_f64() / s.pull_total.to_f64()).to_f32() }
+        let share = s.pulled()
         let say = if !s.pulling { s.pull_status.clone() } else if s.pull_total == 0 { "Starting the download of ${s.pull_name}" } else { "Downloading ${s.pull_name}, ${(share * 100.0).to_u64()}%" }
-        v.text("status", say, quiet)
+        para(mut v, "status", say, p.text, 13.0, REGULAR, 1.5, 12.0, 6.0)
         v.describe_live_polite()
-        if s.pulling {
-            let track = v.style(ui.Style { bg: .Some(rgb(p.line)), radius: 3.0 })
-            let fill = v.style(ui.Style { bg: .Some(rgb(p.accent)), radius: 3.0 })
-            v.row("track", ui.Box { h: .Fixed(6.0), style: track }) { mut v => v.rect("fill", ui.Box { w: .Fixed(width * share), h: .Fixed(6.0), style: fill }) }
-            v.describe_range(share * 100.0, 0.0, 100.0)
-            v.text("note", "You can close this and keep chatting.", quiet)
+        if s.pulling { draw_bar(p, share, width, mut v) }
+    }
+}
+
+/// The first start, when there is nothing to chat with yet: get Ollama, then a model.
+fn draw_setup(p: Palette, s: State, mut v: ui.View<Msg>) {
+    let loading = s.pulling || s.reload || (s.busy && s.pull_total > 0)
+    let stage: u64 = if s.offline { 1 } else if s.models.is_empty() || loading { 2 } else { 3 }
+    let width = std.f32.min(440.0, v.width() - 48.0)
+    let page = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 56.0, right: 24.0, bottom: 24.0 } })
+    v.scroll("setup", ui.Box { h: .Fill, style: page }) { mut v => v.col("center", ui.Box { align: .Center }) { mut v =>
+        v.col("page", ui.Box { w: .Fixed(width) }) { mut v =>
+            let image = if s.light { s.mascot_light } else { s.mascot }
+            if !image.is_none() {
+                v.image("mascot", ui.Size { w: 112.0, h: 112.0 }, image)
+                v.margin_x(-14.0, 0.0)
+                v.decorative()
+            }
+            para(mut v, "title", "Set up DialForge", p.text, 28.0, TITLE, 1.25, 8.0, 6.0)
+            v.describe_heading()
+            para(mut v, "privacy", if is_local(s.server) { "Your chats stay on this computer." } else { "Your chats will be sent to ${s.server}" }, p.muted, 14.0, REGULAR, 1.5, 0.0, 24.0)
+            v.col("steps", ui.Box { gap: 20.0, pad: ui.Insets { bottom: 20.0 } }) { mut v =>
+                draw_step(p, 1, stage, if stage > 1 { "Ollama is running" } else { "Get Ollama running" }, mut v) { mut v => draw_get_ollama(p, s, mut v) }
+                draw_step(p, 2, stage, if stage > 2 { "Model installed" } else if loading { "Downloading your model" } else { "Choose a model" }, mut v) { mut v =>
+                    if loading { draw_setup_download(p, s, width - 42.0, mut v) } else { draw_offers(p, s, mut v) }
+                }
+                draw_step(p, 3, stage, "Start chatting", mut v) { mut v =>
+                    para(mut v, "ready", "${s.model_label()} is ready to use.", p.muted, 13.0, REGULAR, 1.5, 2.0, 12.0)
+                    push_button(mut v, "go", "", "Start chatting", Look { pad: 16.0, ..main_look(p) }, .FinishSetup)
+                }
+            }
+            if stage < 3 { v.row("skip", ui.Box { pad: ui.Insets { left: 42.0 } }) { mut v => link_button(p, mut v, "skip", "Skip for now", .FinishSetup) } }
+        }
+    } }
+}
+
+/// One numbered step. Only the current one shows its `body`.
+fn draw_step(p: Palette, n: u64, stage: u64, label: str, mut v: ui.View<Msg>, body: (mut ui.View<Msg>) -> ()) {
+    let now = n == stage
+    let disc = v.style(ui.Style { bg: .Some(rgb(if now { p.accent } else { p.raised })), radius: 14.0 })
+    let number = v.style(words(if now { p.on_accent } else { p.muted }, 13.0, SEMIBOLD))
+    let tick = v.style(words(p.accent, 16.0, ICON_FACE))
+    v.row_ix(n, ui.Box { gap: 14.0 }) { mut v =>
+        v.row("disc", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: disc }) { mut v =>
+            if n < stage { v.text("tick", ICON_DONE, tick) } else { v.text("number", "$n", number) }
+            v.decorative()
+        }
+        v.col("words", ui.Box { pad: ui.Insets { top: 3.0 } }) { mut v =>
+            para(mut v, "label", label, if n > stage { p.muted } else { p.text }, 14.0, SEMIBOLD, 1.5, 0.0, 0.0)
+            v.describe_heading()
+            if now { body(mut v) }
         }
     }
 }
 
-fn draw_setup(p: Palette, mut v: ui.View<Msg>) {
-    let strong = v.style(words(p.text, 14.0, ui.FACE_SEMIBOLD))
-    let quiet = v.style(words(p.muted, 13.0, ui.FACE_REGULAR))
-    let mark = v.style(words(p.accent, 20.0, ui.FACE_SEMIBOLD))
-    v.text("intro", "Three steps to your first chat.", quiet)
-    let steps: [(str, str); 3] = [
-        ("Install Ollama", "It runs the models on your computer."),
-        ("Start Ollama", "Open the app, or run ollama serve in a terminal."),
-        ("Download a model", "Pick a small one first, such as llama3.2:3b."),
-    ]
-    for i in 0..steps.len() {
-        v.row_ix(i, ui.Box { gap: 14.0, align: .Center }) { mut v =>
-            v.text_box("mark", "${i + 1}", .Fixed(14.0), .Hug, mark)
-            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
-                v.text("name", steps[i].0, strong)
-                v.text("about", steps[i].1, quiet)
+fn draw_get_ollama(p: Palette, s: State, mut v: ui.View<Msg>) {
+    para(mut v, "how", "Install Ollama, open the app, then check again. Nothing is answering at ${s.server} yet.", p.muted, 13.0, REGULAR, 1.5, 2.0, 12.0)
+    v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+        push_button(mut v, "get", "", "Get Ollama", Look { pad: 16.0, ..main_look(p) }, .GetOllama)
+        push_button(mut v, "check", "", if s.busy { "Checking" } else { "Check again" }, soft_look(p), .Refresh)
+    }
+    let quiet = v.style(words(p.muted, 13.0, REGULAR))
+    let code = v.style(words(p.text, 12.0, MONO))
+    v.row("terminal", ui.Box { h: .Fixed(31.5), align: .Center, pad: ui.Insets { top: 12.0 } }) { mut v =>
+        v.text("ask", "Prefer a terminal? Run ", quiet)
+        v.text("code", "ollama serve", code)
+    }
+    link_button(p, mut v, "other", "Ollama is on another computer", .EditServer)
+    if s.edit_server {
+        para(mut v, "address", "Server address", p.text, 13.0, REGULAR, 1.5, 4.0, 6.0)
+        server_field(p, s, 36.0, mut v)
+    }
+}
+
+fn draw_offers(p: Palette, s: State, mut v: ui.View<Msg>) {
+    let all = offers()
+    para(mut v, "how", "Start small. You can add more later.", p.muted, 13.0, REGULAR, 1.5, 2.0, 12.0)
+    let quiet = v.style(words(p.muted, 12.0, REGULAR))
+    let tick = v.style(words(p.accent, 16.0, ICON_FACE))
+    v.col("offers", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+        for i in 0..all.len() {
+            let on = s.pick == i
+            let card = v.style(ui.Style { border: .Some(rgb(if on { p.accent } else { p.border })), border_w: 1.0, ..press_style(if on { p.card } else { p.bg }, 8.0, 13.0) })
+            v.row_ix(i, ui.Box { h: .Fixed(55.5), align: .Center, gap: 12.0, style: card }) { mut v =>
+                v.on_click(.PickOffer(i))
+                v.describe_click_label("${all[i].name}, ${all[i].note}")
+                v.describe_radio(on)
+                v.col("about", ui.Box {}) { mut v =>
+                    para(mut v, "name", all[i].name, p.text, 13.0, SEMIBOLD, 1.5, 0.0, 0.0)
+                    para(mut v, "note", all[i].note, p.muted, 12.0, REGULAR, 1.5, 0.0, 0.0)
+                }
+                v.text("size", "${gigabytes(all[i].size)} GB", quiet)
+                v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v => if on { v.text("tick", ICON_DONE, tick); v.decorative() } }
             }
-            if i == 0 { push_button(p, mut v, "get", "", "Get Ollama", p.soft, p.text, .GetOllama) }
-            if i == 2 { push_button(p, mut v, "get", "", "Download", p.soft, p.text, .Open(.Download)) }
         }
     }
-    push_button(p, mut v, "start", "", "Start chatting", p.accent, p.on_accent, .Close)
+    push_button(mut v, "get", "", "Download ${all[s.pick].name}", Look { pad: 16.0, ..main_look(p) }, .PullOffer)
+    para(mut v, "space", "Needs ${gigabytes(all[s.pick].size)} GB of free disk space.", p.muted, 12.0, REGULAR, 1.5, 8.0, 0.0)
+    if !s.pull_status.is_empty() {
+        para(mut v, "status", s.pull_status, p.error, 13.0, REGULAR, 1.5, 8.0, 0.0)
+        v.describe_live_polite()
+    }
+}
+
+fn draw_setup_download(p: Palette, s: State, width: f32, mut v: ui.View<Msg>) {
+    let quiet = v.style(words(p.muted, 13.0, REGULAR))
+    v.row("amount", ui.Box { h: .Fixed(31.5), align: .Center, pad: ui.Insets { top: 4.0, bottom: 8.0 } }) { mut v =>
+        v.text("name", offers()[s.pick].name, quiet)
+        v.space()
+        v.text("done", if s.pull_total == 0 { "Starting" } else { "${gigabytes(s.pull_done / 100_000_000)} of ${gigabytes(s.pull_total / 100_000_000)} GB" }, quiet)
+    }
+    draw_bar(p, s.pulled(), width, mut v)
+    v.rect("gap", ui.Box { h: .Fixed(12.0) })
+    push_button(mut v, "stop", "", "Cancel", soft_look(p), .CancelPull)
 }

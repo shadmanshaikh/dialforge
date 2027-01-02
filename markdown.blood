@@ -198,3 +198,20 @@ pub fn wrap_pieces(pieces: [Piece], width: f32, measure: |[u8], Ink| -> f32) -> 
     if !line.is_empty() { lines.push(move line) }
     lines
 }
+
+/// Splits code into runs of lines, each marked with whether it is a comment, so comments can be drawn fainter.
+pub fn split_comments(text: str, lang: str) -> Vec<(str, bool)> {
+    let mark = match std.text.lower(lang) {
+        "sql" | "lua" | "haskell" | "hs" => "--"
+        "py" | "python" | "sh" | "bash" | "shell" | "yaml" | "yml" | "toml" | "rb" | "ruby" | "dockerfile" | "powershell" | "ps1" | "r" | "perl" | "makefile" => "#"
+        "js" | "javascript" | "ts" | "typescript" | "jsx" | "tsx" | "java" | "c" | "cpp" | "c++" | "cs" | "csharp" | "go" | "rust" | "rs" | "php" | "swift" | "kotlin" | "dart" | "scala" => "//"
+        _ => ""
+    }
+    let out: Vec<(str, bool)> = []
+    for line in text.split("\n") {
+        let faint = !mark.is_empty() && line.trim().starts_with(mark)
+        let n = out.len()
+        if n > 0 && out[n - 1].1 == faint { out[n - 1].0.push("\n$line") } else { out.push((line.clone(), faint)) }
+    }
+    out
+}

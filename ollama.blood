@@ -4,6 +4,7 @@ namespace dialforge
 /// Where Ollama listens unless the user says otherwise.
 pub const SERVER: str = "http://127.0.0.1:11434"
 
+@derive(Eq)
 pub struct Model {
     pub name: str
     pub detail: str = ""
@@ -14,6 +15,8 @@ pub struct Model {
 pub enum Job {
     /// Each job starts with the server's address.
     ListModels(str)
+    /// A quiet look at whether Ollama still answers.
+    Check(str)
     Chat(str, str)
 }
 
@@ -22,6 +25,8 @@ pub enum Event {
     Delta { text: str, think: str }
     Done(str)
     Failed(str)
+    /// What a Check of this address found: its models, or why there was no answer.
+    Checked { server: str, models: Vec<Model>, why: str }
     /// A model download's step, and how much of its current part has arrived.
     Pulling { status: str, done: u64, total: u64 }
     Pulled
@@ -214,16 +219,16 @@ priv fn stream(url: str, body: str, parse: [u8] -> Event, events: std.sync.Chann
     if line.len() > 0 { parse(line) } else { .Failed("Ollama closed the connection early") }
 }
 
-pub fn list_models(server: str) -> Event needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn list_models(server: str, connect_ms: u64 = 10_000, total_ms: u64 = 60_000) -> Event needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let .Some(at) = server_url(server) else { return .Failed("The Ollama server address should look like $SERVER") }
     let config = http.StreamConfig { allow_http: true, allow_private_ips: true }
-    let body = http.get_text(http.ClientRequest.get("$at/api/tags"), config) catch {
-        _ => return .Failed("Can't reach Ollama at $at. Start Ollama, then refresh.")
+    let body = http.get_text(http.ClientRequest { timeout: http.ClientTimeout { connect_ms, total_ms }, ..http.ClientRequest.get("$at/api/tags") }, config) catch {
+        _ => return .Failed("Can't reach Ollama at $at")
     }
     try { .Models(parse_models(body)?) } catch { _ => .Failed("Ollama sent a model list that is not JSON") }
 }
 
-/// Runs jobs until `jobs` closes. Every job ends with exactly one Models, Done or Failed event.
+/// Runs jobs until `jobs` closes. Every job ends with exactly one Models, Checked, Done or Failed event.
 /// A message on `stops`, or closing it, ends the running chat.
 pub fn worker(jobs: std.sync.Channel<Job>, stops: std.sync.Channel<bool>, events: std.sync.Channel<Event>)
     needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
@@ -231,6 +236,13 @@ pub fn worker(jobs: std.sync.Channel<Job>, stops: std.sync.Channel<bool>, events
         let job = jobs.recv() catch { _ => return }
         let last: Event = match move job {
             .ListModels(server) => list_models(server)
+            // Short, since a message sent meanwhile waits for it. Windows takes two seconds to report a closed
+            // port, but on this computer an open one answers at once.
+            .Check(server) => match list_models(server, if is_local(server) { 400 } else { 3_000 }, 5_000) {
+                .Models(list) => .Checked { server, models: move list, why: "" }
+                .Failed(why) => .Checked { server, models: [], why }
+                e => move e
+            }
             .Chat(server, body) => {
                 // A stop pressed as the previous reply ended must not end this one.
                 while stops.try_recv() is .Ok(_) {}
