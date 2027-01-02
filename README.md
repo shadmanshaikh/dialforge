@@ -68,10 +68,10 @@ Ollama's desktop app also has chat, file attachments and a context length settin
 **You need:** Windows 10 or 11 and [Ollama](https://ollama.com/download).
 
 1. Install and start Ollama.
-2. Download `DialForge.exe` from the [latest release](https://github.com/shadmanshaikh/dialforge/releases/latest).
-3. Open it and download a model from the model menu. `llama3.2:3b` is a small one to start with.
+2. Download `DialForge-Setup.exe` from the [latest release](https://github.com/shadmanshaikh/dialforge/releases/latest) and run it. It shows the install folder, which you can change. If DialForge is already installed, it offers to replace it and keeps your chats.
+3. Open DialForge and download a model from the model menu. `llama3.2:3b` is a small one to start with.
 
-The app is not code-signed, so Windows may show a warning the first time you open it.
+The installer is not code-signed, so Windows may show a warning when you open it.
 
 DialForge connects to `http://127.0.0.1:11434`. To use another address, open **Model settings**. Only `http://` addresses work.
 
@@ -112,6 +112,8 @@ blood test
 blood build --release -o DialForge.exe
 ```
 
+To build the installer, open `installer.iss` in [Inno Setup 6](https://jrsoftware.org/isinfo.php) and compile it.
+
 DialForge is built and tested with Blood 0.0.30.
 
 | File | What it holds |
@@ -125,5 +127,6 @@ DialForge is built and tested with Blood 0.0.30.
 | `markdown.blood` | Formatting of replies |
 | `fonts.blood` | The app's fonts |
 | `dialforge_tests.blood` | Tests |
+| `installer.iss` | Windows installer |
 
 The text font is IBM Plex, cut down and renamed, under the [SIL Open Font License](OFL.txt).
